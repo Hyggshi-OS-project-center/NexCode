@@ -1,0 +1,352 @@
+name: 📦 Build NexCode .deb
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (e.g. 3.5.7) — để trống sẽ dùng package.json"
+        required: false
+        default: ""
+      channel:
+        description: "Release channel"
+        required: true
+        default: "stable"
+        type: choice
+        options:
+          - stable
+          - insider
+
+permissions:
+  contents: write   # để tạo GitHub Release
+
+jobs:
+  # ─────────────────────────────────────────────
+  # JOB 1: Build .deb (x64 + ARM64)
+  # ─────────────────────────────────────────────
+  build-deb:
+    name: Build .deb (${{ matrix.arch }})
+    runs-on: ubuntu-22.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            deb_arch: amd64
+            node_arch: x64
+          - arch: arm64
+            deb_arch: arm64
+            node_arch: arm64
+
+    steps:
+      # 1. Checkout
+      - name: ⬇️ Checkout source
+        uses: actions/checkout@v4
+
+      # 2. Setup Node.js
+      - name: 🟢 Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      # 3. ARM64 cross-compile tools (chỉ cần khi build arm64 trên x64 runner)
+      - name: 🔧 Install ARM64 cross-compile tools
+        if: matrix.arch == 'arm64'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+
+      # 4. Install deps
+      - name: 📥 Install dependencies
+        run: npm ci
+        env:
+          NODE_OPTIONS: "--max-old-space-size=4096"
+
+      # 5. Xác định version
+      - name: 🏷️ Resolve version
+        id: version
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            # Strip "v" prefix từ tag
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION=$(node -p "require('./package.json').version")
+          fi
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "📌 Version: $VERSION"
+
+      # 6. Xác định channel
+      - name: 📡 Resolve channel
+        id: channel
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CHANNEL="${{ github.event.inputs.channel }}"
+          elif echo "${{ github.ref_name }}" | grep -qi "insider\|beta\|pre"; then
+            CHANNEL="insider"
+          else
+            CHANNEL="stable"
+          fi
+          echo "channel=$CHANNEL" >> $GITHUB_OUTPUT
+          echo "📡 Channel: $CHANNEL"
+
+      # 7. Build Electron app
+      - name: 🔨 Build NexCode (Electron)
+        run: |
+          if npm run | grep -q "buildfast"; then
+            npm run buildfast
+          else
+            npm run build
+          fi
+        env:
+          NODE_OPTIONS: "--max-old-space-size=4096"
+          NEXCODE_CHANNEL: ${{ steps.channel.outputs.channel }}
+
+      # 8. Package .deb với electron-builder
+      - name: 📦 Package .deb via electron-builder
+        run: |
+          npx electron-builder \
+            --linux deb \
+            --${{ matrix.arch }} \
+            --publish never
+        env:
+          NODE_OPTIONS: "--max-old-space-size=4096"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # 9. Rename .deb cho chuẩn
+      - name: ✏️ Rename .deb file
+        id: deb_file
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          ARCH="${{ matrix.deb_arch }}"
+          CHANNEL="${{ steps.channel.outputs.channel }}"
+
+          # Tìm file .deb vừa build (electron-builder để trong dist/)
+          SRC=$(find dist -name "*.deb" | head -1)
+          if [ -z "$SRC" ]; then
+            echo "❌ Không tìm thấy .deb trong dist/"
+            exit 1
+          fi
+
+          # Đặt tên chuẩn: nexcode_3.5.7_amd64.deb hoặc nexcode-insider_3.5.7_amd64.deb
+          if [ "$CHANNEL" = "insider" ]; then
+            PKG_NAME="nexcode-insider"
+          else
+            PKG_NAME="nexcode"
+          fi
+
+          DEST="dist/${PKG_NAME}_${VERSION}_${ARCH}.deb"
+          mv "$SRC" "$DEST"
+          echo "path=$DEST" >> $GITHUB_OUTPUT
+          echo "filename=$(basename $DEST)" >> $GITHUB_OUTPUT
+          echo "✅ .deb: $DEST"
+
+      # 10. Upload artifact
+      - name: ⬆️ Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexcode-deb-${{ matrix.deb_arch }}
+          path: ${{ steps.deb_file.outputs.path }}
+          retention-days: 7
+
+  # ─────────────────────────────────────────────
+  # JOB 2: Tạo GitHub Release & upload .deb
+  # ─────────────────────────────────────────────
+  release:
+    name: 🚀 Create GitHub Release
+    runs-on: ubuntu-22.04
+    needs: build-deb
+
+    steps:
+      - name: ⬇️ Checkout (để đọc CHANGELOG nếu có)
+        uses: actions/checkout@v4
+
+      # Download cả 2 .deb từ job trước
+      - name: 📥 Download all .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: nexcode-deb-*
+          path: release-assets/
+          merge-multiple: true
+
+      - name: 📋 List release assets
+        run: ls -lh release-assets/
+
+      # Xác định version lại (job này chạy độc lập)
+      - name: 🏷️ Resolve version & channel
+        id: meta
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION=$(node -p "require('./package.json').version")
+          fi
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CHANNEL="${{ github.event.inputs.channel }}"
+          elif echo "${{ github.ref_name }}" | grep -qi "insider\|beta\|pre"; then
+            CHANNEL="insider"
+          else
+            CHANNEL="stable"
+          fi
+
+          if [ "$CHANNEL" = "insider" ]; then
+            TAG="v${VERSION}-insider"
+            PRERELEASE="true"
+            TITLE="NexCode IDE v${VERSION} Insider"
+          else
+            TAG="v${VERSION}"
+            PRERELEASE="false"
+            TITLE="NexCode IDE v${VERSION}"
+          fi
+
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "channel=$CHANNEL" >> $GITHUB_OUTPUT
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "prerelease=$PRERELEASE" >> $GITHUB_OUTPUT
+          echo "title=$TITLE" >> $GITHUB_OUTPUT
+
+      # Đọc CHANGELOG nếu có
+      - name: 📝 Extract changelog
+        id: changelog
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          if [ -f "CHANGELOG.md" ]; then
+            # Lấy section của version hiện tại
+            NOTES=$(awk "/^## \[?v?${VERSION}\]?/{found=1; next} found && /^## /{exit} found{print}" CHANGELOG.md)
+          fi
+          if [ -z "$NOTES" ]; then
+            NOTES="Release NexCode IDE v${VERSION} (${{ steps.meta.outputs.channel }} channel)"
+          fi
+          # Escape multiline cho GitHub output
+          echo "notes<<EOF" >> $GITHUB_OUTPUT
+          echo "$NOTES" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      # Tạo/cập nhật Release
+      - name: 🎉 Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
+          body: |
+            ${{ steps.changelog.outputs.notes }}
+
+            ---
+            ### 📦 Linux Install (.deb)
+            ```bash
+            # x64
+            sudo dpkg -i nexcode_${{ steps.meta.outputs.version }}_amd64.deb
+
+            # ARM64
+            sudo dpkg -i nexcode_${{ steps.meta.outputs.version }}_arm64.deb
+
+            # Fix missing deps nếu có
+            sudo apt-get install -f
+            ```
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          files: release-assets/*.deb
+          generate_release_notes: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ─────────────────────────────────────────────
+  # JOB 3: Cập nhật APT repo trên GitHub Pages
+  #   → Chỉ chạy khi channel = stable
+  # ─────────────────────────────────────────────
+  update-apt-repo:
+    name: 🗂️ Update APT Repo (GitHub Pages)
+    runs-on: ubuntu-22.04
+    needs: build-deb
+    # Chỉ update APT repo cho stable release
+    if: |
+      !contains(github.ref_name, 'insider') &&
+      !contains(github.ref_name, 'beta') &&
+      github.event.inputs.channel != 'insider'
+
+    steps:
+      - name: ⬇️ Checkout APT repo
+        uses: actions/checkout@v4
+        with:
+          # Nếu APT repo ở repo khác, đổi thành:
+          # repository: Hyggshi-OS-Foundation/apt-repo
+          # token: ${{ secrets.APT_REPO_TOKEN }}
+          ref: apt-repo   # hoặc dùng branch riêng trong cùng repo
+          path: apt-repo
+
+      - name: 📥 Download .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: nexcode-deb-*
+          path: new-debs/
+          merge-multiple: true
+
+      - name: 🔑 Import GPG key
+        run: |
+          echo "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import
+          echo "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import --armor || true
+        env:
+          GPG_TTY: /dev/null
+
+      - name: 📂 Copy .deb vào pool
+        run: |
+          mkdir -p apt-repo/pool/main
+          cp new-debs/*.deb apt-repo/pool/main/
+
+      - name: 🔄 Rebuild APT index
+        run: |
+          cd apt-repo
+          mkdir -p dists/stable/main/binary-amd64
+          mkdir -p dists/stable/main/binary-arm64
+
+          # Packages index
+          dpkg-scanpackages pool/main /dev/null > dists/stable/main/binary-amd64/Packages
+          gzip -kf dists/stable/main/binary-amd64/Packages
+
+          # ARM64 Packages (lọc riêng)
+          dpkg-scanpackages pool/main /dev/null | \
+            awk '/^Architecture: arm64/{found=1} found{print} /^$/{found=0}' \
+            > dists/stable/main/binary-arm64/Packages || true
+          gzip -kf dists/stable/main/binary-arm64/Packages || true
+
+          # Release file
+          cat > dists/stable/Release << EOF
+          Origin: Hyggshi OS Foundation
+          Label: NexCode
+          Suite: stable
+          Codename: stable
+          Architectures: amd64 arm64
+          Components: main
+          Description: NexCode IDE APT Repository
+          Date: $(date -Ru)
+          EOF
+
+          apt-ftparchive release dists/stable/ >> dists/stable/Release 2>/dev/null || true
+
+          # Sign
+          if gpg --list-secret-keys "${{ secrets.GPG_KEY_ID }}" &>/dev/null; then
+            gpg --batch --yes --pinentry-mode loopback \
+              --passphrase "${{ secrets.GPG_PASSPHRASE }}" \
+              --clearsign -o dists/stable/InRelease dists/stable/Release
+            gpg --batch --yes --pinentry-mode loopback \
+              --passphrase "${{ secrets.GPG_PASSPHRASE }}" \
+              -abs -o dists/stable/Release.gpg dists/stable/Release
+          else
+            echo "⚠️ GPG key không có → bỏ qua signing"
+          fi
+
+      - name: 📤 Push APT repo update
+        run: |
+          cd apt-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --staged --quiet || git commit -m "chore: update APT repo for NexCode v${{ needs.build-deb.outputs.version || 'latest' }}"
+          git push

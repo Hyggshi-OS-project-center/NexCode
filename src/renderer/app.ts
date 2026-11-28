@@ -13,6 +13,7 @@ import type {
   CodeValidationResult,
   ElectronAPI,
   FileStatResult,
+  MarketplaceExtensionResult,
   MediaKind,
   OpenPathsPayload,
   ReadFileForEditorResult,
@@ -37,6 +38,7 @@ import { ContextMenu, type MenuItem } from './modules/contextmenu/ContextMenu';
 import { RenameService } from './modules/Rename/Rename';
 import { PluginHost } from './modules/plugin/PluginHost';
 import { VsixExtensionStore } from './modules/plugin/VsixExtensionStore';
+import { ExtensionMarketplaceView } from './modules/plugin/ExtensionMarketplaceView';
 import { KeyboardShortcuts } from './modules/keyboard/KeyboardShortcuts';
 import type { ShortcutAction } from '../shared/shortcuts';
 import { getRunSpec, type RunSpec } from './utils/runCommand';
@@ -65,13 +67,13 @@ import {
   RELEASE_NOTES_TAB_PATH,
   ReleaseNotesView,
 } from './modules/releaseNotes/ReleaseNotesView';
-import splashImageRandom1Url from '@icons/loading/my-splash-Random1.png?url';
-import splashImageRandom2Url from '@icons/loading/my-splash-Random2.png?url';
-import splashImageRandom3Url from '@icons/loading/my-splash-Random3.png?url';
-import splashImageRandom4Url from '@icons/loading/my-splash-Random4.png?url';
-import splashImageRandom5Url from '@icons/loading/my-splash-Random5.png?url';
-import splashImageRandom6Url from '@icons/loading/my-splash-Random6.png?url';
-import splashImageRandom7Url from '@icons/loading/my-splash-Random7.png?url';
+import splashImageRandom1Url from '@icons/loading/my-splash-Random1.webp?url';
+import splashImageRandom2Url from '@icons/loading/my-splash-Random2.webp?url';
+import splashImageRandom3Url from '@icons/loading/my-splash-Random3.webp?url';
+import splashImageRandom4Url from '@icons/loading/my-splash-Random4.webp?url';
+import splashImageRandom5Url from '@icons/loading/my-splash-Random5.webp?url';
+import splashImageRandom6Url from '@icons/loading/my-splash-Random6.webp?url';
+import splashImageRandom7Url from '@icons/loading/my-splash-Random7.webp?url';
 import { captureDirectoryFiles, captureSingleFile, readDir as bReadDir, readFileContentAsync as bReadFile, exists as bExists, stat as bStat, writeFile as bWriteFile, mkdir as bMkdir, unlink as bUnlink, rename as bRename, reset as bReset, createFileBlobUrl as bCreateBlobUrl, getWorkspaceRoot as bGetWorkspaceRoot, BrowserFileEntry } from './browserFs';
 import { downloadSingleFile, downloadFolderAsZip, exportWorkspaceAsZip, importZipArchive } from './utils/webZipExport';
 import { SessionManager } from './modules/session/SessionManager';
@@ -473,11 +475,13 @@ class NexusApp {
   private originalContent = new Map<string, string>();
   private sessionManager = new SessionManager();
   private hasCommandLineOpenPaths = false;
+  private extensionDetails = new Map<string, { extension: MarketplaceExtensionResult; installed: boolean }>();
 
   private editor!: EditorManager;
   private binaryView!: BinaryFileView;
   private editorBanner!: EditorBanner;
   private explorer!: Explorer;
+  private extensionsView!: ExtensionMarketplaceView;
   private tabs!: TabManager;
   private terminal!: TerminalModule;
   private search!: SearchReplace;
@@ -656,7 +660,7 @@ class NexusApp {
       splash.setStatus('Loading context menus…');
       this.contextMenu = new ContextMenu('context-menu');
       this.renameService = new RenameService({
-        isSpecialTab: (path) => this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH,
+        isSpecialTab: (path) => this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH || path.startsWith('__nexcode_extension__/'),
         getParentPath: (path) => {
           const lastSlash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
           return lastSlash >= 0 ? path.substring(0, lastSlash) : '';
@@ -680,13 +684,15 @@ class NexusApp {
         (line) => this.editor.revealLine(line),
         (oldPath, newPath, isDirectory) => this.handleRenamedPath(oldPath, newPath, isDirectory),
       );
+      this.extensionsView = new ExtensionMarketplaceView(document.getElementById('panel-extensions')!);
+      this.extensionsView.setInstallFileHandler(() => void this.installExtensionFromDialog());
+      this.extensionsView.setMarketplaceInstallHandler((extension) => this.installMarketplaceExtension(extension));
+      this.extensionsView.setSelectExtensionHandler((extension, installed) => this.openExtensionDetails(extension, installed));
       void this.explorer.setShowHidden(this.settings.showHiddenFiles ?? false);
 
       splash.setStatus('Loading extensions…');
-      this.explorer.setExtensionHost(this.pluginHost);
-      this.explorer.setOnInstallExtension(() => void this.installExtensionFromDialog());
       void this.vsixStore.loadGlobalExtensions(this.pluginHost).then(() => {
-        this.explorer.updateConvenienceStore(this.vsixStore.getExtensions());
+        this.refreshExtensionLists();
       });
 
       splash.setStatus('Configuring plugin host…');
@@ -826,9 +832,12 @@ class NexusApp {
       const SETTINGS_PATH = '__nexcode_settings__';
 
       this.tabs.on('select', (path) => {
-        if (path === SETTINGS_PATH) {
+        if (path.startsWith('__nexcode_extension__/')) {
+          this.showExtensionDetailsTab(path);
+        } else if (path === SETTINGS_PATH) {
           // Show settings view, hide Monaco
           document.getElementById('settings-view')?.classList.remove('hidden');
+          document.getElementById('extension-detail-view')?.classList.add('hidden');
           document.getElementById('editor-split-root')!.style.display = 'none';
           document.getElementById('welcome-screen')?.classList.add('hidden');
           this.settingsPanel.update(this.settings);
@@ -843,6 +852,9 @@ class NexusApp {
       this.tabs.on('close', (path) => {
         if (path === SETTINGS_PATH) {
           this.closeSettingsTab();
+        }
+        if (path.startsWith('__nexcode_extension__/')) {
+          this.extensionDetails.delete(path);
         }
         this.onTabClose(path);
       });
@@ -906,7 +918,7 @@ class NexusApp {
       this.mdPreview.toggle(content, filename);
       requestAnimationFrame(() => this.editor.layout());
     });
-    document.getElementById('btn-extensions')?.addEventListener('click', () => void this.openExtensionMarketplace());
+    document.getElementById('btn-extensions')?.addEventListener('click', () => void this.showSidebarPanel('extensions'));
     document.getElementById('titlebar-btn-agent')?.addEventListener('click', () => window.electronAPI.openAgent());
 
     document.querySelectorAll('.activity-item').forEach((btn) => {
@@ -1103,7 +1115,7 @@ class NexusApp {
   }
 
   private syncActivityPanel(panel: string): void {
-    const known = new Set(['explorer', 'search', 'git', 'chat', 'debug', 'settings']);
+    const known = new Set(['explorer', 'search', 'extensions', 'git', 'chat', 'debug', 'settings']);
     if (!known.has(panel)) return;
     document.querySelectorAll('.activity-item').forEach((b) => {
       b.classList.toggle('active', (b as HTMLElement).dataset.panel === panel);
@@ -1156,6 +1168,7 @@ class NexusApp {
         return [
           { label: 'Explorer', action: () => void this.showSidebarPanel('explorer') },
           { label: 'Search', action: () => void this.showSidebarPanel('search') },
+          { label: 'Extensions', action: () => void this.showSidebarPanel('extensions') },
           { label: 'Source Control', action: () => void this.showSidebarPanel('git') },
           { label: 'Chat AI', action: () => void this.showSidebarPanel('chat') },
           { label: 'Settings', shortcut: 'Ctrl+,', action: () => void this.openSettingsTab() },
@@ -1241,13 +1254,24 @@ class NexusApp {
 
   private async showSidebarPanel(panel: string): Promise<void> {
     const shell = document.querySelector('.app-shell');
+
+    // Chat AI lives in the Secondary Side Bar — toggle it independently.
+    if (panel === 'chat') {
+      const isOpen = shell?.classList.toggle('sidebar-secondary-open') ?? false;
+      document.getElementById('titlebar-btn-sidebar-right')?.setAttribute('aria-pressed', String(isOpen));
+      this.syncActivityPanel(panel);
+      if (isOpen) this.chatPanel.show();
+      requestAnimationFrame(() => this.editor.layout());
+      return;
+    }
+
     shell?.classList.remove('sidebar-collapsed');
     shell?.classList.toggle('settings-expanded', panel === 'settings');
     this.syncActivityPanel(panel);
     this.syncSidebarResizer();
 
     const title = document.getElementById('sidebar-title')!;
-    (['explorer', 'search', 'git', 'chat', 'debug', 'settings'] as const).forEach((id) => {
+    (['explorer', 'search', 'extensions', 'git', 'debug', 'settings'] as const).forEach((id) => {
       document.getElementById(`panel-${id}`)?.classList.toggle('hidden', id !== panel);
     });
 
@@ -1257,7 +1281,7 @@ class NexusApp {
     requestAnimationFrame(() => requestAnimationFrame(() => this.tabs.refreshIcons()));
 
     const openFolderBtn = document.getElementById('btn-open-folder');
-    openFolderBtn?.classList.toggle('hidden', panel === 'git' || panel === 'debug');
+    openFolderBtn?.classList.toggle('hidden', panel === 'git' || panel === 'debug' || panel === 'extensions');
 
     if (panel === 'explorer') {
       title.textContent = 'EXPLORER';
@@ -1281,14 +1305,14 @@ class NexusApp {
       this.explorer.hide();
       this.gitPanel.setWorkspace(this.workspacePath);
       void this.gitPanel.refresh().then((s) => this.statusBar.setBranch(s?.branch ?? null, s?.isRepo));
-    } else if (panel === 'chat') {
-      title.textContent = 'CHAT AI';
-      this.explorer.hide();
-      this.chatPanel.show();
     } else if (panel === 'debug') {
       title.textContent = 'RUN AND DEBUG';
       this.explorer.hide();
       this.debuggerModule.syncBreakpointsUI();
+    } else if (panel === 'extensions') {
+      title.textContent = 'EXTENSIONS';
+      this.explorer.hide();
+      this.extensionsView.setInstalledExtensions(this.vsixStore.getExtensions());
     } else if (panel === 'settings') {
       // Settings opens as a full-page tab in the editor area, not in the sidebar.
       void this.openSettingsTab();
@@ -1304,6 +1328,7 @@ class NexusApp {
     this.tabs.openTab(SETTINGS_PATH);
 
     document.getElementById('settings-view')?.classList.remove('hidden');
+    document.getElementById('extension-detail-view')?.classList.add('hidden');
     const splitRoot = document.getElementById('editor-split-root');
     if (splitRoot) splitRoot.style.display = 'none';
     document.getElementById('welcome-screen')?.classList.add('hidden');
@@ -1412,8 +1437,11 @@ class NexusApp {
       if (action.type === 'read_file' && action.path) {
         await this.openFile(action.path);
       } else if (action.type === 'run_command' && action.command) {
-        await this.terminal.show();
-        await this.terminal.sendCommand(action.command, true);
+        const allowed = await this.confirmRunCommand(action.command);
+        if (allowed) {
+          await this.terminal.show();
+          await this.terminal.sendCommand(action.command, true);
+        }
       }
       // list_directory and search_files are informational only — their
       // results already appear in the chat action log, nothing to apply.
@@ -1476,7 +1504,7 @@ class NexusApp {
   private async runActiveFile(): Promise<void> {
     const path = this.tabs.getActivePath();
     if (!path) return;
-    if (this.releaseNotes.isReleaseNotesPath(path)) return;
+    if (this.releaseNotes.isReleaseNotesPath(path) || path.startsWith('__nexcode_extension__/')) return;
     if (this.binaryMeta.has(path) && !this.forceTextOpen.has(path)) return;
 
     // For HTML/HTM files, open the BrowserView (embedded browser tab) instead of
@@ -1793,6 +1821,70 @@ class NexusApp {
   }
 
   /**
+   * Shows a confirmation dialog asking the user whether to allow the AI agent
+   * to run a shell command. Resolves to true (allow) or false (deny).
+   * Skipped when commandApproval setting is 'auto'.
+   */
+  private confirmRunCommand(command: string): Promise<boolean> {
+    if (this.settings.commandApproval === 'auto') return Promise.resolve(true);
+
+    return new Promise<boolean>((resolve) => {
+      const existing = document.getElementById('cmd-approval-dialog');
+      if (existing) existing.remove();
+
+      const overlay = document.createElement('div');
+      overlay.id = 'cmd-approval-dialog';
+      overlay.className = 'cmd-approval-overlay';
+      overlay.innerHTML = `
+        <div class="cmd-approval-dialog">
+          <div class="cmd-approval-header">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M1.5 2.5h13v1H9.207l3.147 3.146-.708.708L8.5 4.207V13.5h-1V4.207L4.354 7.354l-.708-.708L6.793 3.5H1.5v-1z" fill="currentColor"/>
+              <path d="M2 2h1v9.5a.5.5 0 0 0 .5.5H13a.5.5 0 0 0 .5-.5V2H14v9.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5V2z" fill="currentColor"/>
+            </svg>
+            <span>Allow command?</span>
+          </div>
+          <div class="cmd-approval-body">
+            <p class="cmd-approval-desc">The AI agent wants to run this command:</p>
+            <pre class="cmd-approval-code">${this.escapeHtml(command)}</pre>
+          </div>
+          <div class="cmd-approval-actions">
+            <label class="cmd-approval-auto-label">
+              <input type="checkbox" id="cmd-approval-remember" />
+              <span>Always allow (this session)</span>
+            </label>
+            <div class="cmd-approval-btns">
+              <button class="btn btn-cancel" data-action="deny">Deny</button>
+              <button class="btn btn-save" data-action="allow">Allow</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const cleanup = () => overlay.remove();
+
+      overlay.querySelector('[data-action="allow"]')?.addEventListener('click', () => {
+        const remember = (overlay.querySelector('#cmd-approval-remember') as HTMLInputElement)?.checked;
+        if (remember) this.settings = { ...this.settings, commandApproval: 'auto' };
+        cleanup();
+        resolve(true);
+      });
+
+      overlay.querySelector('[data-action="deny"]')?.addEventListener('click', () => {
+        cleanup();
+        resolve(false);
+      });
+
+      overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) { cleanup(); resolve(false); }
+      });
+
+      document.body.appendChild(overlay);
+      (overlay.querySelector('[data-action="allow"]') as HTMLElement)?.focus();
+    });
+  }
+
+  /**
    * Command Palette — Ctrl+Shift+P
    * Searchable list of all IDE actions.
    */
@@ -1821,6 +1913,7 @@ class NexusApp {
       { label: 'Toggle Comment', shortcut: 'Ctrl+/', action: () => void this.editor.runEditorAction('editor.action.commentLine') },
       { label: 'Format Document', shortcut: 'Shift+Alt+F', action: () => void this.editor.runEditorAction('editor.action.formatDocument') },
       { label: 'Explorer', action: () => void this.showSidebarPanel('explorer') },
+      { label: 'Extensions', action: () => void this.showSidebarPanel('extensions') },
       { label: 'Source Control', action: () => void this.showSidebarPanel('git') },
       { label: 'Chat AI', action: () => void this.showSidebarPanel('chat') },
       { label: 'Run and Debug', action: () => void this.showSidebarPanel('debug') },
@@ -1828,6 +1921,7 @@ class NexusApp {
       { label: 'Toggle Sidebar', action: () => { document.querySelector('.app-shell')?.classList.toggle('sidebar-collapsed'); this.syncSidebarResizer(); } },
       { label: 'Toggle Markdown Preview', action: () => { const p = this.tabs.getActivePath(); if (p) { const c = this.editor.getContent(p) ?? ''; const f = p.split(/[\/\\]/).pop() ?? ''; this.mdPreview.toggle(c, f); } } },
       { label: 'Extension Marketplace', action: () => void this.openExtensionMarketplace() },
+      { label: 'Extensions: Install from VSIX...', action: () => void this.installExtensionFromDialog() },
       { label: "What's New", action: () => void this.openReleaseNotes() },
       { label: 'About NexCode IDE', action: () => void this.showAbout() },
       { label: 'Toggle Developer Tools', shortcut: 'F12', action: () => window.electronAPI.toggleDevtools() },
@@ -2059,7 +2153,7 @@ class NexusApp {
     // 2. Restore previous open tabs & unsaved drafts (Hot Exit)
     if (session.openTabs && session.openTabs.length > 0) {
       for (const tabInfo of session.openTabs) {
-        if (this.releaseNotes.isReleaseNotesPath(tabInfo.path) || tabInfo.path === WELCOME_TAB_PATH) {
+        if (this.releaseNotes.isReleaseNotesPath(tabInfo.path) || tabInfo.path === WELCOME_TAB_PATH || tabInfo.path.startsWith('__nexcode_extension__/')) {
           continue;
         }
         const draft = this.sessionManager.getDraft(tabInfo.path);
@@ -2124,7 +2218,7 @@ class NexusApp {
     // workspace. We still opportunistically pick up legacy
     // `.nexcode/extensions` folders inside the opened workspace, additively.
     await this.vsixStore.scanWorkspace(folder, this.pluginHost);
-    this.explorer.updateConvenienceStore(this.vsixStore.getExtensions());
+    this.refreshExtensionLists();
     this.explorer.getTimeline().clear();
     this.pluginHost.emit('folderOpened', folder);
     this.gitPanel.setWorkspace(folder);
@@ -2168,13 +2262,107 @@ class NexusApp {
   private async installExtensionFromDialog(): Promise<void> {
     const sourcePath = await window.electronAPI.openExtensionFile();
     if (!sourcePath) return;
+    const extensionName = sourcePath.split(/[\\/]/).pop() ?? 'extension package';
+    if (!window.confirm(`Install ${extensionName}?\n\nExtensions run code inside NexCode and can read or change files through the extension APIs. Only install packages from publishers you trust.`)) return;
     try {
       await this.vsixStore.installExtension(sourcePath);
-      this.explorer.updateConvenienceStore(this.vsixStore.getExtensions());
+      this.refreshExtensionLists();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       window.alert(`Failed to install extension:\n\n${message}`);
     }
+  }
+
+  private refreshExtensionLists(): void {
+    const installed = this.vsixStore.getExtensions();
+    this.extensionsView.setInstalledExtensions(installed);
+  }
+
+  private async installMarketplaceExtension(extension: MarketplaceExtensionResult): Promise<void> {
+    const fileName = `${extension.identifier}-${extension.version}.vsix`;
+    const vsixPath = await window.electronAPI.downloadMarketplaceExtension(extension.downloadUrl, fileName);
+    await this.vsixStore.installFromPath(vsixPath, this.pluginHost);
+    this.refreshExtensionLists();
+  }
+
+  private openExtensionDetails(extension: MarketplaceExtensionResult, installed: boolean): void {
+    const path = `__nexcode_extension__/${encodeURIComponent(extension.identifier)}`;
+    this.extensionDetails.set(path, { extension, installed });
+    this.tabs.openTab(path);
+    this.showExtensionDetailsTab(path);
+  }
+
+  private showExtensionDetailsTab(path: string): void {
+    const detail = this.extensionDetails.get(path);
+    const view = document.getElementById('extension-detail-view');
+    if (!detail || !view) return;
+
+    this.welcome.hide();
+    this.editor.hide();
+    this.binaryView.hide();
+    this.editorBanner.hide();
+    this.mdPreview.hide();
+    this.releaseNotes.hide();
+    this.browserView.hide();
+    document.getElementById('settings-view')?.classList.add('hidden');
+    document.getElementById('editor-split-root')!.style.display = 'none';
+    view.classList.remove('hidden');
+
+    const { extension, installed } = detail;
+    const icon = extension.iconUrl
+      ? `<img class="extension-detail-icon" src="${this.escapeHtml(extension.iconUrl)}" alt="">`
+      : '<div class="extension-detail-icon extension-icon-fallback">◇</div>';
+    const publisher = this.escapeHtml(extension.publisher || 'Unknown publisher');
+    const version = this.escapeHtml(extension.version || 'Unknown');
+    const downloads = extension.installs == null ? '—' : extension.installs.toLocaleString();
+    const rating = extension.rating == null ? 'No ratings' : `★ ${extension.rating.toFixed(1)} (${extension.ratingCount ?? 0})`;
+    const marketplaceUrl = `https://open-vsx.org/extension/${encodeURIComponent(extension.publisher)}/${encodeURIComponent(extension.name)}`;
+    view.innerHTML = `
+      <div class="extension-detail-scroll">
+        <header class="extension-detail-header">
+          ${icon}
+          <div class="extension-detail-heading">
+            <h1>${this.escapeHtml(extension.displayName)}</h1>
+            <div class="extension-detail-publisher">${publisher}</div>
+            <div class="extension-detail-stats"><span>⇩ ${downloads}</span><span>${this.escapeHtml(rating)}</span></div>
+          </div>
+          <p class="extension-detail-description">${this.escapeHtml(extension.description || 'No description provided.')}</p>
+          <div class="extension-detail-actions">
+            <button type="button" class="extension-primary-action" data-action="install" ${installed ? 'disabled' : ''}>${installed ? 'Installed' : 'Install'}</button>
+            <button type="button" data-action="open-marketplace">Open in Open VSX</button>
+          </div>
+        </header>
+        <nav class="extension-detail-tabs"><span class="active">DETAILS</span><span>FEATURES</span><span>CHANGELOG</span></nav>
+        <div class="extension-detail-content">
+          <section class="extension-readme"><h2>${this.escapeHtml(extension.displayName)}</h2><p>${this.escapeHtml(extension.description || 'No additional details are available for this extension.')}</p><p>Extension ID: <code>${this.escapeHtml(extension.identifier)}</code></p></section>
+          <aside class="extension-installation-info"><h2>Installation</h2><dl><dt>Identifier</dt><dd>${this.escapeHtml(extension.identifier)}</dd><dt>Version</dt><dd>${version}</dd><dt>Downloads</dt><dd>${downloads}</dd><dt>Rating</dt><dd>${this.escapeHtml(rating)}</dd></dl><h2>Marketplace</h2><a href="${this.escapeHtml(marketplaceUrl)}" data-action="open-marketplace-link">Open VSX</a></aside>
+        </div>
+      </div>
+    `;
+    view.querySelector('[data-action="open-marketplace"]')?.addEventListener('click', () => {
+      void window.electronAPI.openExternal(marketplaceUrl);
+    });
+    view.querySelector('[data-action="open-marketplace-link"]')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      void window.electronAPI.openExternal(marketplaceUrl);
+    });
+    view.querySelector<HTMLButtonElement>('[data-action="install"]')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget as HTMLButtonElement;
+      button.disabled = true;
+      button.textContent = 'Installing…';
+      try {
+        await this.installMarketplaceExtension(extension);
+        this.extensionDetails.set(path, { extension, installed: true });
+        this.showExtensionDetailsTab(path);
+      } catch (error) {
+        button.disabled = false;
+        button.textContent = 'Retry';
+        window.alert(`Failed to install extension:\n\n${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+    this.statusBar.setFile(`Extension: ${extension.displayName}`);
+    this.statusBar.setInternalPage('Extension');
+    this.updateRunButtonForActiveTab();
   }
 
   private async refreshGitBranch(): Promise<void> {
@@ -2211,6 +2399,7 @@ class NexusApp {
     }
 
     this.tabs.openTab(path);
+    document.getElementById('extension-detail-view')?.classList.add('hidden');
     this.statusBar.setFile(path);
     this.welcome.hide();
     // If settings tab was visible, hide it and restore the editor area
@@ -2304,11 +2493,12 @@ class NexusApp {
     const path = this.tabs.getActivePath();
     const btn = document.getElementById('btn-run') as HTMLButtonElement | null;
     if (!btn) return;
-    const isInternal = this.releaseNotes.isReleaseNotesPath(path);
+    const isExtensionPage = Boolean(path?.startsWith('__nexcode_extension__/'));
+    const isInternal = this.releaseNotes.isReleaseNotesPath(path) || isExtensionPage;
     const isBinary = Boolean(path && this.binaryMeta.has(path) && !this.forceTextOpen.has(path));
     btn.disabled = isInternal || isBinary;
     btn.classList.toggle('is-disabled', isInternal || isBinary);
-    btn.title = isInternal ? 'Cannot run internal pages' : isBinary ? 'Cannot run binary files' : 'Run file (F5)';
+    btn.title = isExtensionPage ? 'Cannot run extension details' : isInternal ? 'Cannot run internal pages' : isBinary ? 'Cannot run binary files' : 'Run file (F5)';
   }
 
   private async showTextTab(path: string, content: string, checkUnicode = false): Promise<void> {
@@ -2345,21 +2535,15 @@ class NexusApp {
     }
   }
 
-  /** Open the Extension Marketplace (browser-based Open VSX). */
+  /** Show the built-in Open VSX extension marketplace. */
   private async openExtensionMarketplace(): Promise<void> {
-    try {
-      await window.electronAPI.openExternal('https://open-vsx.org');
-    } catch {
-      await this.terminal.show();
-      await this.terminal.sendCommand(
-        this.formatTerminalMessage('Extension Marketplace: open https://open-vsx.org in your browser'),
-        true,
-      );
-    }
+    await this.showSidebarPanel('extensions');
   }
 
   private async openReleaseNotes(markShown = false): Promise<void> {
     this.tabs.openTab(RELEASE_NOTES_TAB_PATH);
+    document.getElementById('extension-detail-view')?.classList.add('hidden');
+    document.getElementById('editor-split-root')!.style.display = '';
     this.welcome.hide();
     this.editor.hide();
     this.binaryView.hide();
@@ -2382,6 +2566,8 @@ class NexusApp {
 
   private openWelcome(): void {
     this.tabs.openTab(WELCOME_TAB_PATH);
+    document.getElementById('extension-detail-view')?.classList.add('hidden');
+    document.getElementById('editor-split-root')!.style.display = '';
     this.welcome.show();
     this.editor.hide();
     this.binaryView.hide();
@@ -2400,7 +2586,7 @@ class NexusApp {
    */
   private async onBeforeTabClose(path: string): Promise<boolean> {
     // Special tabs (release notes, welcome) and non-dirty files can close immediately
-    if (this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH) return true;
+    if (this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH || path.startsWith('__nexcode_extension__/')) return true;
     if (!this.dirtyFiles.has(path)) return true;
 
     // Cancel any pending auto-save and suspend further auto-saves while dialog is open
@@ -2742,6 +2928,13 @@ class NexusApp {
   }
 
   private async switchToFile(path: string): Promise<void> {
+    if (path.startsWith('__nexcode_extension__/')) {
+      this.showExtensionDetailsTab(path);
+      return;
+    }
+    document.getElementById('extension-detail-view')?.classList.add('hidden');
+    const splitRoot = document.getElementById('editor-split-root');
+    if (splitRoot) splitRoot.style.display = '';
     if (this.releaseNotes.isReleaseNotesPath(path)) {
       await this.openReleaseNotes();
       return;
@@ -3225,6 +3418,8 @@ class NexusApp {
         this.statusBar.setFile('Welcome');
         this.statusBar.setInternalPage('Welcome');
         this.updateRunButtonForActiveTab();
+      } else if (active?.startsWith('__nexcode_extension__/')) {
+        this.showExtensionDetailsTab(active);
       } else {
         this.welcome.hide();
 
@@ -3251,6 +3446,9 @@ class NexusApp {
         }
       }
     } else {
+      document.getElementById('extension-detail-view')?.classList.add('hidden');
+      const splitRoot = document.getElementById('editor-split-root');
+      if (splitRoot) splitRoot.style.display = '';
       this.welcome.show();
       this.editor.hide();
       this.binaryView.hide();

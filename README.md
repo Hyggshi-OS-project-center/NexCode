@@ -4,7 +4,7 @@
     <br />
     <img src="./build/icon.svg" alt="NexCode IDE Logo" width="180"/>
     <h1>NexCode IDE</h1>
-    <p><strong>A fast, lightweight, and extensible code editor for modern development.</strong></p>
+    <p><strong>An AI-powered, Monaco-based desktop code editor for modern development.</strong></p>
     <p><em>Part of the <a href="https://github.com/Hyggshi-OS-project-center">Hyggshi OS</a> ecosystem.</em></p>
 </div>
 
@@ -13,7 +13,7 @@
 [![License](https://hyggshi-badge.vercel.app/api/badge?message=MIT&label=License&color=3b82f6)](LICENSE)
 [![license Hyggshi OS License v1.3](https://hyggshi-badge.vercel.app/api/badge?message=HOSL+1.3&label=license&color=3b82f6)](license)
 [![Platform](https://hyggshi-badge.vercel.app/api/badge?message=Windows+%7C+Linux&label=platform&color=22b5d3)](https://github.com/Hyggshi-OS-project-center/NexCode/releases)
-[![Built with Electron](https://hyggshi-badge.vercel.app/api/badge?message=Electron+43.8.3&label=Built+with&color=6366f1&labelColor=0f172a&style=plastic&icon=electron&animation=gradient-shift)](https://www.electronjs.org/)
+[![Built with Electron](https://hyggshi-badge.vercel.app/api/badge?message=Electron+43.8.7&label=Built+with&color=6366f1&labelColor=0f172a&style=plastic&icon=electron&animation=gradient-shift)](https://www.electronjs.org/)
 [![TypeScript](https://hyggshi-badge.vercel.app/api/badge?message=5.x&label=TypeScript&color=6366f1&labelColor=0f172a&style=plastic&icon=typescript&animation=gradient-shift)](https://www.typescriptlang.org/)
 [![Vite](https://hyggshi-badge.vercel.app/api/badge?message=8.3.5&label=Vite&color=6366f1&labelColor=0f172a&style=plastic&icon=vite&animation=gradient-shift)](https://vitejs.dev/)
 [![Monaco Editor](https://hyggshi-badge.vercel.app/api/badge?message=0.55.x&label=monaco+editor&color=6366f1&labelColor=0f172a&style=plastic&animation=gradient-shift)](https://microsoft.github.io/monaco-editor/)
@@ -65,6 +65,7 @@ The source code is open source and available under the [MIT License](LICENSE).
 
 ### 🤖 AI Assistant & IDE Agent
 - **AI IDE Agent**: Dedicated AI agent panel with chat interface for interactive coding assistance.
+- **Flexible AI providers**: Google Gemini, OpenRouter, Anthropic Claude, OpenAI, DeepSeek, Groq, NVIDIA NIM, local Ollama/LM Studio, and custom OpenAI-compatible endpoints.
 - **Gemini AI Diff Review**: Inline code diff reviews, explanations, and refactoring suggestions.
 
 ### 🌲 Git & Source Control
@@ -108,6 +109,23 @@ npm install
 # 3. Start development mode (Vite + Electron)
 npm run dev
 ```
+
+---
+
+## 🧭 Terminal CLI
+
+NexCode also includes a terminal CLI for asking the AI agent questions and opening folders in the desktop IDE. From the repository root, build the shared AI services and link the commands:
+
+```bash
+npm run build:main
+npm link
+
+nexcode ask "explain this project"
+nexcode chat
+nexcode .
+```
+
+The CLI reuses the AI provider and API key configured in NexCode IDE. Run `nexcode --help` for all commands and options, or see the [CLI guide](cli/README.md) for configuration, model selection, and file change approval details.
 
 ---
 

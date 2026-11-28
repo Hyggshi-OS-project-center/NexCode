@@ -4,7 +4,12 @@
 import { app } from 'electron';
 import fs from 'fs/promises';
 import path from 'path';
-import { DEFAULT_SETTINGS, type AppSettings } from '../../shared/types';
+import {
+  COMPATIBLE_AI_PROVIDER_DEFAULTS,
+  DEFAULT_SETTINGS,
+  type AppSettings,
+  type CompatibleAiProvider,
+} from '../../shared/types';
 import { defaultTerminalShell } from '../terminal/shellConfig';
 
 let cache: AppSettings = { ...DEFAULT_SETTINGS };
@@ -20,6 +25,15 @@ export async function loadSettings(): Promise<AppSettings> {
     cache = {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      compatibleAiProviders: Object.fromEntries(
+        (Object.keys(COMPATIBLE_AI_PROVIDER_DEFAULTS) as CompatibleAiProvider[]).map((provider) => [
+          provider,
+          {
+            ...COMPATIBLE_AI_PROVIDER_DEFAULTS[provider],
+            ...parsed.compatibleAiProviders?.[provider],
+          },
+        ]),
+      ) as AppSettings['compatibleAiProviders'],
       terminalShell: parsed.terminalShell ?? defaultTerminalShell(),
     };
   } catch {

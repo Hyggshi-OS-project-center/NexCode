@@ -3,7 +3,7 @@
  */
 import https from 'https';
 import type { AiAgentAction, AiChatMessage, AiChatResult, AiEditorContext } from '../../shared/types';
-import { AGENT_WORKFLOW_INSTRUCTIONS, AgentRunState, executeAgentTool, toGeminiTools } from './agentTools';
+import { AGENT_WORKFLOW_INSTRUCTIONS, AgentRunState, executeAgentTool, loadProjectInstructions, toGeminiTools } from './agentTools';
 import type { McpSession } from './mcpService';
 import {
   AiAbortError,
@@ -190,12 +190,16 @@ export async function chatWithGemini(
     });
   }
 
+  const projectInstructions = await loadProjectInstructions(workspacePath);
   const systemInstruction = {
     parts: [
       {
-        text: `You are an autonomous AI Agent in NexCode IDE. ${workspaceHint}
-${AGENT_WORKFLOW_INSTRUCTIONS}
-When the user asks you to lint, inspect, review, or diagnose code, use the active editor context and return concise diagnostics with line numbers, severity, the issue, and a suggested fix. Do not call write_file for lint requests unless the user explicitly asks you to apply the fixes.`,
+        text: [
+          `You are an autonomous AI Agent in NexCode IDE. ${workspaceHint}`,
+          projectInstructions ? `[Project Instructions]\n${projectInstructions}` : null,
+          AGENT_WORKFLOW_INSTRUCTIONS,
+          'When the user asks you to lint, inspect, review, or diagnose code, use the active editor context and return concise diagnostics with line numbers, severity, the issue, and a suggested fix. Do not call write_file for lint requests unless the user explicitly asks you to apply the fixes.',
+        ].filter(Boolean).join('\n'),
       },
     ],
   };

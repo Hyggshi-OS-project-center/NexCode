@@ -11,6 +11,7 @@ import type {
   ChatConversation,
   ChatConversationSummary,
   AppSettings,
+  CompatibleAiProvider,
   CodeValidationResult,
   AboutInfo,
   ElectronAPI,
@@ -36,6 +37,8 @@ const api: ElectronAPI = {
   getExtensionsPath: () => ipcRenderer.invoke('extensions:getExtensionsPath') as Promise<string>,
   installExtensionFile: (sourcePath: string) =>
     ipcRenderer.invoke('extensions:install', sourcePath) as Promise<string>,
+  downloadMarketplaceExtension: (downloadUrl: string, fileName: string) =>
+    ipcRenderer.invoke('extensions:downloadAndInstall', downloadUrl, fileName) as Promise<string>,
 
   saveFile: (defaultPath?: string) => ipcRenderer.invoke('dialog:saveFile', defaultPath),
   readDir: (dirPath, options) => ipcRenderer.invoke('fs:readDir', dirPath, options),
@@ -159,6 +162,7 @@ const api: ElectronAPI = {
   listOpenRouterModels: () => ipcRenderer.invoke('models:list-openrouter') as Promise<{ value: string; label: string; supportsImages: boolean }[]>,
   listClaudeModels: () => ipcRenderer.invoke('models:list-claude') as Promise<{ value: string; label: string; supportsImages: boolean }[]>,
   listLocalModels: () => ipcRenderer.invoke('models:list-local') as Promise<{ value: string; label: string; supportsImages: boolean }[]>,
+  listCompatibleModels: (provider) => ipcRenderer.invoke('models:list-compatible', provider) as Promise<{ value: string; label: string; supportsImages: boolean }[]>,
   setEditorContext: (ctx) => ipcRenderer.send('ai:set-editor-context', ctx),
   openAgent: () => ipcRenderer.send('agent:open'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),

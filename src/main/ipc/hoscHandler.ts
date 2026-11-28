@@ -3,10 +3,11 @@ import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { HoscOutputPayload } from '../../shared/types';
+import type { IpcMainInvokeEvent } from 'electron';
 
 let activeHoscProcess: ChildProcessWithoutNullStreams | null = null;
 
-export function setupHoscIpcHandlers(): void {
+export function setupHoscIpcHandlers(isTrusted: (event: IpcMainInvokeEvent) => boolean): void {
   ipcMain.handle(
     'hosc:run',
     async (
@@ -15,6 +16,7 @@ export function setupHoscIpcHandlers(): void {
       cwd?: string,
       customHoscExe?: string
     ): Promise<{ success: boolean; error?: string }> => {
+      if (!isTrusted(event)) throw new Error('IPC request rejected from an untrusted frame');
       // Clean up previous process if running
       if (activeHoscProcess && !activeHoscProcess.killed) {
         activeHoscProcess.kill();
@@ -108,7 +110,8 @@ export function setupHoscIpcHandlers(): void {
     }
   );
 
-  ipcMain.handle('hosc:stop', async (): Promise<void> => {
+  ipcMain.handle('hosc:stop', async (event): Promise<void> => {
+    if (!isTrusted(event)) throw new Error('IPC request rejected from an untrusted frame');
     if (activeHoscProcess && !activeHoscProcess.killed) {
       activeHoscProcess.kill('SIGINT');
       setTimeout(() => {

@@ -7,7 +7,15 @@ import https from 'https';
 import os from 'os';
 import path from 'path';
 import type { Stats } from 'node:fs';
-import type { AppSettings, FileEntry, ReadFileForEditorResult } from '../../shared/types';
+import {
+  COMPATIBLE_AI_PROVIDER_DEFAULTS,
+  COMPATIBLE_AI_PROVIDER_LABELS,
+  isCompatibleAiProvider,
+  type AppSettings,
+  type FileEntry,
+  type ReadFileForEditorResult,
+} from '../../shared/types';
+import type { CompatibleAiProvider } from '../../shared/types';
 import type { UpdateChannel } from '../../shared/types';
 import { TerminalManager } from '../terminal/TerminalManager';
 import { getSettings, setSettings } from '../settings/store';
@@ -32,14 +40,20 @@ import {
   gitFetch,
 } from '../git/gitService';
 import { searchMarketplaceExtensions } from '../extensions/marketplaceService';
+import { downloadMarketplaceExtension } from '../extensions/downloadMarketplaceExtension';
 import { clearRecentFiles, getRecentFiles, pushRecentFile, removeRecentFile } from '../recentFiles';
-import { closeAboutWindow, showAboutWindow } from '../about/aboutWindow';
-import { closeEasterEggWindow, showEasterEggWindow } from '../easterEgg/easterEggWindow';
+import { closeAboutWindow, getAboutWindow, showAboutWindow } from '../about/aboutWindow';
+import { closeEasterEggWindow, getEasterEggWindow, showEasterEggWindow } from '../easterEgg/easterEggWindow';
 import { loadCustomEasterEggConfig } from '../easterEgg/customEasterEgg';
 import { chatWithGemini, listGeminiModels } from '../ai/geminiService';
 import { chatWithOpenRouter, listOpenRouterModels } from '../ai/openRouterService';
 import { chatWithClaude, listClaudeModels } from '../ai/claudeService';
-import { chatWithLocal, listLocalModels } from '../ai/localService';
+import {
+  chatWithLocal,
+  chatWithOpenAiCompatible,
+  listLocalModels,
+  listOpenAiCompatibleModels,
+} from '../ai/localService';
 import { openMcpSession } from '../ai/mcpService';
 import { validateWrittenFile } from '../ai/agentWorkflow';
 import type { AiStreamCallbacks } from '../ai/streaming';
@@ -60,6 +74,7 @@ import type {
 import type { GitHubRelease, ReleaseNotesInfo } from '../../shared/types';
 import { UpdateService } from '../update/UpdateService';
 import { setupHoscIpcHandlers } from './hoscHandler';
+import { createTrustedIpc, isTrustedIpcEvent } from './trustedIpc';
 
 const terminals = new TerminalManager();
 let currentWorkspacePath: string | null = null;
@@ -165,6 +180,24 @@ async function dispatchAiChat(
       mcpSession,
     );
   }
+  if (isCompatibleAiProvider(settings.aiProvider)) {
+    const provider = settings.aiProvider;
+    const config = {
+      ...COMPATIBLE_AI_PROVIDER_DEFAULTS[provider],
+      ...settings.compatibleAiProviders?.[provider],
+    };
+    return await chatWithOpenAiCompatible(
+      COMPATIBLE_AI_PROVIDER_LABELS[provider],
+      config.apiKey,
+      config.baseUrl,
+      config.model,
+      messages,
+      workspacePath,
+      editorContext,
+      callbacks,
+      mcpSession,
+    );
+  }
   return await chatWithGemini(
     settings.geminiApiKey,
     settings.geminiModel,
@@ -182,8 +215,16 @@ async function dispatchAiChat(
 export function registerIpcHandlers(
   getWindow: () => BrowserWindow | null,
   updateService: UpdateService,
+  getTrustedWindows: () => Array<BrowserWindow | null> = () => [getWindow(), getAboutWindow(), getEasterEggWindow()],
 ): void {
-  ipcMain.handle('dialog:openFolder', async () => {
+  const trustedSenders = (): import('electron').WebContents[] =>
+    getTrustedWindows()
+      .filter((window): window is BrowserWindow => Boolean(window && !window.isDestroyed()))
+      .map((window) => window.webContents);
+
+  const safeIpc = createTrustedIpc(ipcMain, trustedSenders);
+
+  safeIpc.handle('dialog:openFolder', async () => {
     const win = getWindow();
     const result = await dialog.showOpenDialog(win!, {
       properties: ['openDirectory'],
@@ -191,7 +232,7 @@ export function registerIpcHandlers(
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
 
-  ipcMain.handle('dialog:openFile', async () => {
+  safeIpc.handle('dialog:openFile', async () => {
     const win = getWindow();
     const result = await dialog.showOpenDialog(win!, {
       properties: ['openFile'],
@@ -199,14 +240,14 @@ export function registerIpcHandlers(
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
 
-  ipcMain.handle('dialog:saveFile', async (_e, defaultPath?: string) => {
+  safeIpc.handle('dialog:saveFile', async (_e, defaultPath?: string) => {
     const win = getWindow();
     const result = await dialog.showSaveDialog(win!, { defaultPath });
     return result.canceled ? null : result.filePath ?? null;
   });
 
   // ── Extensions (global, per-user — same model as VSCode's ~/.vscode/extensions) ──
-  ipcMain.handle('dialog:openExtensionFile', async () => {
+  safeIpc.handle('dialog:openExtensionFile', async () => {
     const win = getWindow();
     const result = await dialog.showOpenDialog(win!, {
       properties: ['openFile'],
@@ -218,13 +259,18 @@ export function registerIpcHandlers(
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
 
-  ipcMain.handle('extensions:getExtensionsPath', async () => {
+  safeIpc.handle('extensions:getExtensionsPath', async () => {
     const dir = path.join(app.getPath('userData'), 'extensions');
     await fs.mkdir(dir, { recursive: true });
     return dir;
   });
 
-  ipcMain.handle('extensions:install', async (_e, sourcePath: string) => {
+  safeIpc.handle('extensions:downloadAndInstall', async (_e, downloadUrl: string, fileName: string) => {
+    const dir = path.join(app.getPath('userData'), 'extensions');
+    return downloadMarketplaceExtension(downloadUrl, fileName, dir);
+  });
+
+  safeIpc.handle('extensions:install', async (_e, sourcePath: string) => {
     const dir = path.join(app.getPath('userData'), 'extensions');
     await fs.mkdir(dir, { recursive: true });
 
@@ -249,19 +295,19 @@ export function registerIpcHandlers(
     return destPath;
   });
 
-  ipcMain.handle(
+  safeIpc.handle(
     'fs:readDir',
     async (_e, dirPath: string, options?: { showHidden?: boolean }) =>
       readDirShallow(dirPath, options?.showHidden ?? false),
   );
-  ipcMain.handle('fs:readFile', async (_e, filePath: string) => {
+  safeIpc.handle('fs:readFile', async (_e, filePath: string) => {
     try {
       return await fs.readFile(path.resolve(filePath), 'utf-8');
     } catch (error: unknown) {
       throw wrapFsError(error, filePath, 'read');
     }
   });
-  ipcMain.handle('fs:readFileForEditor', async (_e, filePath: string): Promise<ReadFileForEditorResult> => {
+  safeIpc.handle('fs:readFileForEditor', async (_e, filePath: string): Promise<ReadFileForEditorResult> => {
     const resolvedPath = path.resolve(filePath);
     let stat;
     try {
@@ -309,7 +355,7 @@ export function registerIpcHandlers(
       content: buf.toString('utf-8'),
     };
   });
-  ipcMain.handle('fs:writeFile', async (_e, filePath: string, content: string) => {
+  safeIpc.handle('fs:writeFile', async (_e, filePath: string, content: string) => {
     try {
       const resolvedPath = path.resolve(filePath);
       await fs.mkdir(path.dirname(resolvedPath), { recursive: true });
@@ -318,7 +364,7 @@ export function registerIpcHandlers(
       throw wrapFsError(error, filePath, 'write');
     }
   });
-  ipcMain.handle('fs:exists', async (_e, filePath: string) => {
+  safeIpc.handle('fs:exists', async (_e, filePath: string) => {
     try {
       await fs.access(path.resolve(filePath));
       return true;
@@ -326,7 +372,7 @@ export function registerIpcHandlers(
       return false;
     }
   });
-  ipcMain.handle('fs:stat', async (_e, filePath: string) => {
+  safeIpc.handle('fs:stat', async (_e, filePath: string) => {
     try {
       const resolvedPath = path.resolve(filePath);
       const stat = await fs.stat(resolvedPath);
@@ -336,7 +382,7 @@ export function registerIpcHandlers(
       throw wrapFsError(error, filePath, 'stat');
     }
   });
-  ipcMain.handle('fs:mkdir', async (_e, dirPath: string) => {
+  safeIpc.handle('fs:mkdir', async (_e, dirPath: string) => {
     try {
       const resolvedPath = dirPath.startsWith('/') ? path.resolve(dirPath) : path.resolve(`/${dirPath}`);
       await fs.mkdir(resolvedPath, { recursive: true });
@@ -344,7 +390,7 @@ export function registerIpcHandlers(
       throw wrapFsError(error, dirPath, 'create directory');
     }
   });
-  ipcMain.handle('fs:unlink', async (_e, targetPath: string) => {
+  safeIpc.handle('fs:unlink', async (_e, targetPath: string) => {
     try {
       const resolvedPath = path.resolve(targetPath);
       const stat = await fs.stat(resolvedPath);
@@ -357,7 +403,7 @@ export function registerIpcHandlers(
       throw wrapFsError(error, targetPath, 'delete');
     }
   });
-  ipcMain.handle('fs:rename', async (_e, oldPath: string, newPath: string) => {
+  safeIpc.handle('fs:rename', async (_e, oldPath: string, newPath: string) => {
     try {
       await fs.rename(path.resolve(oldPath), path.resolve(newPath));
     } catch (error: unknown) {
@@ -365,32 +411,32 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle('settings:get', () => getSettings());
-  ipcMain.handle('settings:set', (_e, partial: Partial<AppSettings>) => setSettings(partial));
+  safeIpc.handle('settings:get', () => getSettings());
+  safeIpc.handle('settings:set', (_e, partial: Partial<AppSettings>) => setSettings(partial));
 
-  ipcMain.on('window:minimize', () => getWindow()?.minimize());
-  ipcMain.on('window:maximize', () => {
+  safeIpc.on('window:minimize', () => getWindow()?.minimize());
+  safeIpc.on('window:maximize', () => {
     const win = getWindow();
     if (!win) return;
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
   });
-  ipcMain.on('window:close', () => getWindow()?.close());
-  ipcMain.handle('window:isMaximized', () => getWindow()?.isMaximized() ?? false);
+  safeIpc.on('window:close', () => getWindow()?.close());
+  safeIpc.handle('window:isMaximized', () => getWindow()?.isMaximized() ?? false);
   let currentEditorContext: import('../../shared/types').AiEditorContext | null = null;
-  ipcMain.handle('ai:get-editor-context', async () => currentEditorContext);
-  ipcMain.on('ai:set-editor-context', (_e, ctx: import('../../shared/types').AiEditorContext | null) => {
+  safeIpc.handle('ai:get-editor-context', async () => currentEditorContext);
+  safeIpc.on('ai:set-editor-context', (_e, ctx: import('../../shared/types').AiEditorContext | null) => {
     currentEditorContext = ctx;
   });
-  ipcMain.handle('ai:get-workspace-path', async () => currentWorkspacePath);
-  ipcMain.handle('ai:set-workspace-path', async (_e, workspacePath?: string | null) => {
+  safeIpc.handle('ai:get-workspace-path', async () => currentWorkspacePath);
+  safeIpc.handle('ai:set-workspace-path', async (_e, workspacePath?: string | null) => {
     currentWorkspacePath = workspacePath ? path.resolve(workspacePath) : null;
   });
-  ipcMain.on('window:showAbout', () => showAboutWindow(getWindow()));
-  ipcMain.on('window:showEasterEgg', () => showEasterEggWindow(getWindow()));
-  ipcMain.on('window:closeEasterEgg', () => closeEasterEggWindow());
-  ipcMain.handle('easterEgg:getCustomConfig', async () => loadCustomEasterEggConfig(currentWorkspacePath));
-  ipcMain.handle('shell:openExternal', async (_e, url: string) => {
+  safeIpc.on('window:showAbout', () => showAboutWindow(getWindow()));
+  safeIpc.on('window:showEasterEgg', () => showEasterEggWindow(getWindow()));
+  safeIpc.on('window:closeEasterEgg', () => closeEasterEggWindow());
+  safeIpc.handle('easterEgg:getCustomConfig', async () => loadCustomEasterEggConfig(currentWorkspacePath));
+  safeIpc.handle('shell:openExternal', async (_e, url: string) => {
     try {
       if (!url || typeof url !== 'string') return;
       const parsed = new URL(url);
@@ -403,10 +449,10 @@ export function registerIpcHandlers(
       console.warn(`[shell:openExternal] Failed to open URL: ${url}`, err);
     }
   });
-  ipcMain.handle('shell:openPath', async (_e, filePath: string) => {
+  safeIpc.handle('shell:openPath', async (_e, filePath: string) => {
     await shell.openPath(filePath);
   });
-  ipcMain.handle('releaseNotes:getLatest', async (): Promise<ReleaseNotesInfo> => {
+  safeIpc.handle('releaseNotes:getLatest', async (): Promise<ReleaseNotesInfo> => {
     const currentVersion = app.getVersion();
     const isInsider = currentVersion.toLowerCase().includes('insider');
     const isDev = !app.isPackaged || currentVersion.toLowerCase().includes('dev');
@@ -474,8 +520,8 @@ export function registerIpcHandlers(
       };
     }
   });
-  ipcMain.on('about:close', () => closeAboutWindow());
-  ipcMain.handle('about:getInfo', async (): Promise<AboutInfo> => {
+  safeIpc.on('about:close', () => closeAboutWindow());
+  safeIpc.handle('about:getInfo', async (): Promise<AboutInfo> => {
     let productName = 'NexCode IDE';
     let version = app.getVersion();
     let description = 'A world-class code editor at its core, built for speed and modern workflows.';
@@ -544,11 +590,11 @@ export function registerIpcHandlers(
   });
 
   // Update channel handler
-  ipcMain.handle('update:setChannel', (_e, channel: UpdateChannel) => {
+  safeIpc.handle('update:setChannel', (_e, channel: UpdateChannel) => {
     updateService.setChannel(channel);
   });
 
-  ipcMain.handle('pdf:open', async () => {
+  safeIpc.handle('pdf:open', async () => {
     const win = getWindow();
     const result = await dialog.showOpenDialog(win!, {
       properties: ['openFile'],
@@ -564,7 +610,7 @@ export function registerIpcHandlers(
       title: 'PDF Viewer',
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
-        sandbox: false,
+        sandbox: true,
       },
     });
     const viewerPath = path.join(__dirname, '../../node_modules/pdfjs-dist/web/viewer.html');
@@ -573,43 +619,43 @@ export function registerIpcHandlers(
     return true;
   });
 
-  ipcMain.handle('terminal:create', async (_e, options?: import('../../shared/types').TerminalCreateOptions | string) => {
+  safeIpc.handle('terminal:create', async (_e, options?: import('../../shared/types').TerminalCreateOptions | string) => {
     const win = getWindow();
     if (!win) return -1;
     return terminals.create(win, options);
   });
-  ipcMain.on('terminal:write', (_e, id: number, data: string) => terminals.write(id, data));
-  ipcMain.on('terminal:resize', (_e, id: number, cols: number, rows: number) => {
+  safeIpc.on('terminal:write', (_e, id: number, data: string) => terminals.write(id, data));
+  safeIpc.on('terminal:resize', (_e, id: number, cols: number, rows: number) => {
     terminals.resize(id, cols, rows);
   });
-  ipcMain.on('terminal:kill', (_e, id: number) => terminals.kill(id));
-  ipcMain.handle('terminal:listShells', async () => terminals.listAvailableShells());
+  safeIpc.on('terminal:kill', (_e, id: number) => terminals.kill(id));
+  safeIpc.handle('terminal:listShells', async () => terminals.listAvailableShells());
 
-  ipcMain.handle('git:status', async (_e, cwd: string) => getGitStatus(cwd));
-  ipcMain.handle('git:exec', async (_e, cwd: string, args: string[]) => gitExec(cwd, args));
-  ipcMain.handle('git:stage', async (_e, cwd: string, filePaths?: string[]) => gitStage(cwd, filePaths));
-  ipcMain.handle('git:unstage', async (_e, cwd: string, filePaths?: string[]) => gitUnstage(cwd, filePaths));
-  ipcMain.handle('git:discard', async (_e, cwd: string, filePaths: string[]) => gitDiscard(cwd, filePaths));
-  ipcMain.handle(
+  safeIpc.handle('git:status', async (_e, cwd: string) => getGitStatus(cwd));
+  safeIpc.handle('git:exec', async (_e, cwd: string, args: string[]) => gitExec(cwd, args));
+  safeIpc.handle('git:stage', async (_e, cwd: string, filePaths?: string[]) => gitStage(cwd, filePaths));
+  safeIpc.handle('git:unstage', async (_e, cwd: string, filePaths?: string[]) => gitUnstage(cwd, filePaths));
+  safeIpc.handle('git:discard', async (_e, cwd: string, filePaths: string[]) => gitDiscard(cwd, filePaths));
+  safeIpc.handle(
     'git:commit',
     async (_e, cwd: string, message: string, options?: { amend?: boolean; stageAll?: boolean }) =>
       gitCommit(cwd, message, options),
   );
-  ipcMain.handle('git:log', async (_e, cwd: string, maxCount?: number) => gitLog(cwd, maxCount));
-  ipcMain.handle('git:diff', async (_e, cwd: string, filePath?: string, staged?: boolean) =>
+  safeIpc.handle('git:log', async (_e, cwd: string, maxCount?: number) => gitLog(cwd, maxCount));
+  safeIpc.handle('git:diff', async (_e, cwd: string, filePath?: string, staged?: boolean) =>
     gitDiff(cwd, filePath, staged),
   );
-  ipcMain.handle('git:fileAtHead', async (_e, cwd: string, filePath: string) => gitFileAtHead(cwd, filePath));
-  ipcMain.handle('git:pull', async (_e, cwd: string) => gitPull(cwd));
-  ipcMain.handle('git:push', async (_e, cwd: string) => gitPush(cwd));
-  ipcMain.handle('git:fetch', async (_e, cwd: string) => gitFetch(cwd));
+  safeIpc.handle('git:fileAtHead', async (_e, cwd: string, filePath: string) => gitFileAtHead(cwd, filePath));
+  safeIpc.handle('git:pull', async (_e, cwd: string) => gitPull(cwd));
+  safeIpc.handle('git:push', async (_e, cwd: string) => gitPush(cwd));
+  safeIpc.handle('git:fetch', async (_e, cwd: string) => gitFetch(cwd));
 
-  ipcMain.handle('path:home', () => os.homedir());
-  ipcMain.handle('extensions:search', async (_e, query: string, limit?: number) =>
+  safeIpc.handle('path:home', () => os.homedir());
+  safeIpc.handle('extensions:search', async (_e, query: string, limit?: number) =>
     searchMarketplaceExtensions(query, limit),
   );
 
-  ipcMain.handle(
+  safeIpc.handle(
     'ai:chat',
     async (
       _e,
@@ -624,7 +670,7 @@ export function registerIpcHandlers(
    * as the model produces it, so the reply renders token by token instead of
    * appearing all at once when the request finishes.
    */
-  ipcMain.handle(
+  safeIpc.handle(
     'ai:chat-stream',
     async (
       event,
@@ -668,31 +714,31 @@ export function registerIpcHandlers(
     },
   );
 
-  ipcMain.on('ai:chat-cancel', (_e, requestId: string) => {
+  safeIpc.on('ai:chat-cancel', (_e, requestId: string) => {
     activeAiRuns.get(requestId)?.abort();
   });
 
   // ── Chat history ──
-  ipcMain.handle('chat:list', async () => listConversations());
-  ipcMain.handle('chat:load', async (_e, id: string) => loadConversation(id));
-  ipcMain.handle('chat:save', async (_e, conversation: ChatConversation) => {
+  safeIpc.handle('chat:list', async () => listConversations());
+  safeIpc.handle('chat:load', async (_e, id: string) => loadConversation(id));
+  safeIpc.handle('chat:save', async (_e, conversation: ChatConversation) => {
     try {
       return await saveConversation(conversation);
     } catch {
       return null; // A failed save must never break the conversation itself.
     }
   });
-  ipcMain.handle('chat:delete', async (_e, id: string) => deleteConversation(id));
-  ipcMain.handle('chat:clear', async () => clearConversations());
+  safeIpc.handle('chat:delete', async (_e, id: string) => deleteConversation(id));
+  safeIpc.handle('chat:clear', async () => clearConversations());
 
   // Validate a file after user approves AI changes
-  ipcMain.handle('ai:validate', async (_e, filePath: string, workspacePath: string | null) => {
+  safeIpc.handle('ai:validate', async (_e, filePath: string, workspacePath: string | null) => {
     const cwd = workspacePath ?? process.cwd();
     return validateWrittenFile(filePath, workspacePath ?? null, cwd, []);
   });
 
   // Dynamic AI model listing
-  ipcMain.handle('models:list-gemini', async () => {
+  safeIpc.handle('models:list-gemini', async () => {
     try {
       const settings = getSettings();
       if (!settings.geminiApiKey) return [];
@@ -702,7 +748,7 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle('models:list-openrouter', async () => {
+  safeIpc.handle('models:list-openrouter', async () => {
     try {
       const settings = getSettings();
       if (!settings.openRouterApiKey) return [];
@@ -712,7 +758,7 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle('models:list-claude', async () => {
+  safeIpc.handle('models:list-claude', async () => {
     try {
       return await listClaudeModels(getSettings().claudeApiKey);
     } catch {
@@ -720,7 +766,7 @@ export function registerIpcHandlers(
     }
   });
 
-  ipcMain.handle('models:list-local', async () => {
+  safeIpc.handle('models:list-local', async () => {
     try {
       return await listLocalModels(getSettings().localAiBaseUrl);
     } catch {
@@ -728,23 +774,37 @@ export function registerIpcHandlers(
     }
   });
 
+  safeIpc.handle('models:list-compatible', async (_event, provider: CompatibleAiProvider) => {
+    try {
+      const settings = getSettings();
+      if (!isCompatibleAiProvider(provider)) return [];
+      const config = {
+        ...COMPATIBLE_AI_PROVIDER_DEFAULTS[provider],
+        ...settings.compatibleAiProviders?.[provider],
+      };
+      return await listOpenAiCompatibleModels(config.baseUrl, config.apiKey);
+    } catch {
+      return [];
+    }
+  });
+
   // Recent files (Open Recent menu)
-  ipcMain.handle('recentFiles:get', () => getRecentFiles());
-  ipcMain.handle('recentFiles:clear', () => {
+  safeIpc.handle('recentFiles:get', () => getRecentFiles());
+  safeIpc.handle('recentFiles:clear', () => {
     clearRecentFiles();
     return getRecentFiles();
   });
-  ipcMain.handle('recentFiles:push', (_e, filePath: string) => {
+  safeIpc.handle('recentFiles:push', (_e, filePath: string) => {
     pushRecentFile(filePath);
     return getRecentFiles();
   });
-  ipcMain.handle('recentFiles:remove', (_e, filePath: string) => {
+  safeIpc.handle('recentFiles:remove', (_e, filePath: string) => {
     removeRecentFile(filePath);
     return getRecentFiles();
   });
 
   // HOSC execution bridge handlers
-  setupHoscIpcHandlers();
+  setupHoscIpcHandlers((event) => isTrustedIpcEvent(event, trustedSenders()));
 }
 
 async function fetchJson<T>(url: string): Promise<T> {

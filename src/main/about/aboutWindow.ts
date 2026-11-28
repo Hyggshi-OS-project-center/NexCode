@@ -103,7 +103,7 @@ export function showAboutWindow(parent: BrowserWindow | null): void {
       preload: path.join(__dirname, 'aboutPreload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -149,4 +149,8 @@ export function closeAboutWindow(): void {
   if (aboutWindow && !aboutWindow.isDestroyed()) {
     aboutWindow.close();
   }
+}
+
+export function getAboutWindow(): BrowserWindow | null {
+  return aboutWindow && !aboutWindow.isDestroyed() ? aboutWindow : null;
 }

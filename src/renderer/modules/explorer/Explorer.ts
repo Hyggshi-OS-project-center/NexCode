@@ -8,8 +8,6 @@ import { basename, joinPath, parentDir } from '../../utils/pathUtils';
 import { CreateItemDialog } from './CreateItemDialog';
 import { OutlineView } from './OutlineView';
 import { TimelineView } from './TimelineView';
-import { ConvenienceStoreView } from './ConvenienceStoreView';
-import type { InstalledVsixExtension } from '../plugin/VsixExtensionStore';
 import type * as monaco from 'monaco-editor';
 import type { ContextMenu } from '../contextmenu/ContextMenu';
 import type { MenuItem } from '../contextmenu/ContextMenu';
@@ -44,7 +42,6 @@ export class Explorer {
   private selectedPath: string | null = null;
   private outlineView!: OutlineView;
   private timelineView!: TimelineView;
-  private storeView!: ConvenienceStoreView;
   private onGoToLine: (line: number) => void;
   private gitDecorations = new Map<string, GitDecoration>();
   private gitFolderDecorations = new Map<string, GitDecoration>();
@@ -72,18 +69,6 @@ export class Explorer {
 
   async updateOutline(model: monaco.editor.ITextModel | null): Promise<void> {
     await this.outlineView.updateFromModel(model);
-  }
-
-  updateConvenienceStore(extensions: InstalledVsixExtension[]): void {
-    this.storeView.render(extensions);
-  }
-
-  setExtensionHost(host: import('../plugin/PluginHost').PluginHost): void {
-    this.storeView.setHost(host);
-  }
-
-  setOnInstallExtension(handler: () => void): void {
-    this.storeView.setInstallHandler(handler);
   }
 
   getRootPath(): string | null {
@@ -203,10 +188,6 @@ export class Explorer {
           <summary class="explorer-section-title">TIMELINE</summary>
           <div class="explorer-section-body timeline-list" id="explorer-timeline"></div>
         </details>
-        <details class="explorer-section" data-section="store">
-          <summary class="explorer-section-title">CONVENIENCE STORE</summary>
-          <div class="explorer-section-body store-list" id="explorer-store"></div>
-        </details>
       </div>
     `;
 
@@ -222,8 +203,6 @@ export class Explorer {
       this.mountEl.querySelector('#explorer-timeline')!,
       (path) => this.onOpenFile(path),
     );
-    this.storeView = new ConvenienceStoreView(this.mountEl.querySelector('#explorer-store')!);
-
     this.mountEl.querySelector('[data-action="open-folder"]')?.addEventListener('click', () => this.onOpenFolder());
     this.mountEl.querySelector('[data-action="new-file"]')?.addEventListener('click', () => void this.showCreateDialog('file'));
     this.mountEl.querySelector('[data-action="new-folder"]')?.addEventListener('click', () => void this.showCreateDialog('folder'));

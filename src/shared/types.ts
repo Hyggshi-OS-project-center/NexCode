@@ -50,7 +50,38 @@ export interface TerminalCreateOptions {
   cols?: number;
   rows?: number;
 }
-export type AiProvider = 'gemini' | 'openrouter' | 'claude' | 'local';
+export type CompatibleAiProvider = 'openai' | 'deepseek' | 'groq' | 'nvidia' | 'custom';
+export type AiProvider = 'gemini' | 'openrouter' | 'claude' | 'local' | CompatibleAiProvider;
+
+export interface CompatibleAiProviderSettings {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+
+export const COMPATIBLE_AI_PROVIDER_DEFAULTS: Record<CompatibleAiProvider, CompatibleAiProviderSettings> = {
+  openai: { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
+  deepseek: { apiKey: '', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash' },
+  groq: { apiKey: '', baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-20b' },
+  nvidia: {
+    apiKey: '',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    model: 'deepseek-ai/deepseek-v4-flash',
+  },
+  custom: { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: '' },
+};
+
+export const COMPATIBLE_AI_PROVIDER_LABELS: Record<CompatibleAiProvider, string> = {
+  openai: 'OpenAI',
+  deepseek: 'DeepSeek',
+  groq: 'Groq',
+  nvidia: 'NVIDIA NIM',
+  custom: 'Custom OpenAI-compatible',
+};
+
+export function isCompatibleAiProvider(provider: AiProvider): provider is CompatibleAiProvider {
+  return Object.hasOwn(COMPATIBLE_AI_PROVIDER_DEFAULTS, provider);
+}
 export type AppTheme =
   | 'dark'
   | 'light'
@@ -124,6 +155,8 @@ export interface AppSettings {
   localAiBaseUrl: string;
   /** Local model id as the server knows it. Empty = auto (a coder model if the server has one, else the first model). */
   localAiModel: string;
+  /** Independent API key, base URL, and model settings for OpenAI-compatible providers. */
+  compatibleAiProviders: Record<CompatibleAiProvider, CompatibleAiProviderSettings>;
   /** JSON configuration for local stdio MCP servers available to the Local AI agent. */
   mcpServersJson: string;
   /** Enable Chromium sandbox (requires restart) — off by default for memory savings */
@@ -154,6 +187,12 @@ export interface AppSettings {
   reducedMotion: boolean;
   /** Show dot-prefixed files in Explorer by default. */
   showHiddenFiles: boolean;
+  /**
+   * How the AI agent should handle run_command tool calls in the main IDE window.
+   * - 'ask'      — always show a confirmation dialog before running (default)
+   * - 'auto'     — run commands automatically without asking
+   */
+  commandApproval: 'ask' | 'auto';
 }
 
 /** One turn in the Gemini chat history */
@@ -309,6 +348,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   claudeModel: 'claude-sonnet-4-20250514',
   localAiBaseUrl: 'http://localhost:11434/v1',
   localAiModel: '',
+  compatibleAiProviders: COMPATIBLE_AI_PROVIDER_DEFAULTS,
   mcpServersJson: '{\n  "mcpServers": {}\n}',
   sandbox: false,
   largeFileOptimizations: true,
@@ -324,6 +364,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   easterEggEnabled: true,
   reducedMotion: false,
   showHiddenFiles: false,
+  commandApproval: 'ask',
 };
 
 export type IpcChannel =
@@ -525,6 +566,8 @@ export interface ElectronAPI {
   getExtensionsPath: () => Promise<string>;
   /** Copy a chosen extension file into the global extensions directory. Returns the new path. */
   installExtensionFile: (sourcePath: string) => Promise<string>;
+  /** Download an Open VSX package into the global extensions directory. */
+  downloadMarketplaceExtension: (downloadUrl: string, fileName: string) => Promise<string>;
 
   saveFile: (defaultPath?: string) => Promise<string | null>;
   readDir: (dirPath: string, options?: { showHidden?: boolean }) => Promise<FileEntry[]>;
@@ -629,6 +672,7 @@ export interface ElectronAPI {
   listClaudeModels: () => Promise<{ value: string; label: string; supportsImages: boolean }[]>;
   /** Fetch models from the configured local AI server (Ollama / LM Studio / llama.cpp). Empty if unreachable. */
   listLocalModels: () => Promise<{ value: string; label: string; supportsImages: boolean }[]>;
+  listCompatibleModels: (provider: CompatibleAiProvider) => Promise<{ value: string; label: string; supportsImages: boolean }[]>;
   /** Send the current editor context to main so AI can access it. */
   setEditorContext: (ctx: AiEditorContext | null) => void;
   /** Run a .hosc file using child_process (hosc run) */

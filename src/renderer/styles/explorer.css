@@ -66,28 +66,8 @@
   color: var(--text-accent);
 }
 
-.store-install-btn {
-  display: block;
-  width: calc(100% - 24px);
-  margin: 6px 12px 8px;
-  padding: 6px 10px;
-  border: 1px dashed var(--border-color, #444);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-accent, #4ea1ff);
-  font-size: 12px;
-  text-align: center;
-  cursor: pointer;
-}
-
-.store-install-btn:hover {
-  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
-  border-style: solid;
-}
-
 .outline-item,
-.timeline-item,
-.store-item {
+.timeline-item {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -131,37 +111,6 @@
 }
 
 .timeline-time {
-  font-size: 10px;
-  color: var(--text-muted);
-}
-
-.store-item:hover {
-  background: var(--bg-hover);
-}
-
-.store-icon {
-  font-size: 14px;
-}
-
-.store-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.store-name {
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.store-id {
-  font-size: 11px;
-  color: var(--text-muted);
-  font-family: var(--font-mono, monospace);
-}
-
-.store-version {
   font-size: 10px;
   color: var(--text-muted);
 }
@@ -444,19 +393,6 @@
   justify-content: flex-end;
   gap: 10px;
   margin-top: 16px;
-}
-
-/* Convenience Store — click menu */
-.store-item {
-  cursor: pointer;
-}
-
-.store-command-menu {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  padding: 4px;
-  box-shadow: var(--shadow);
 }
 
 .store-command-item {

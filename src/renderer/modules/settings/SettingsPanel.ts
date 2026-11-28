@@ -2,7 +2,16 @@
  * Settings panel — opens as a full-page tab inside the editor area.
  * Layout: left category nav + right scrollable content pane (VS Code style).
  */
-import type { AppSettings, AppTheme, UpdateChannel } from '../../../shared/types';
+import {
+  COMPATIBLE_AI_PROVIDER_DEFAULTS,
+  COMPATIBLE_AI_PROVIDER_LABELS,
+  isCompatibleAiProvider,
+  type AppSettings,
+  type AppTheme,
+  type CompatibleAiProvider,
+  type CompatibleAiProviderSettings,
+  type UpdateChannel,
+} from '../../../shared/types';
 import { bindReliableTextFocus } from '../../utils/textInputFocus';
 
 export type SettingsChangeHandler = (settings: Partial<AppSettings>) => void;
@@ -14,6 +23,13 @@ const GEMINI_MODEL_FALLBACK = [
   { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
   { value: 'gemini-2.0-flash-lite', label: 'Gemini 2.0 Flash-Lite' },
 ] as const;
+
+const COMPATIBLE_AI_PROVIDER_KEY_URLS: Partial<Record<CompatibleAiProvider, string>> = {
+  openai: 'https://platform.openai.com/api-keys',
+  deepseek: 'https://platform.deepseek.com/api_keys',
+  groq: 'https://console.groq.com/keys',
+  nvidia: 'https://build.nvidia.com/',
+};
 
 const THEME_OPTIONS: { value: AppTheme; label: string }[] = [
   { value: 'dark', label: 'Dark' },
@@ -89,6 +105,7 @@ export class SettingsPanel {
   private activeCategory: SettingsCategory = 'appearance';
   private geminiModelsCache: { value: string; label: string; supportsImages: boolean }[] | null = null;
   private localModelsCache: { value: string; label: string; supportsImages: boolean }[] = [];
+  private compatibleModelsCache: { value: string; label: string; supportsImages: boolean }[] = [];
 
   constructor(containerId: string, initial: AppSettings, onChange: SettingsChangeHandler) {
     this.container = document.getElementById(containerId)!;
@@ -140,6 +157,7 @@ export class SettingsPanel {
 
     void this.refreshGeminiModels();
     if (this.activeCategory === 'ai' && s.aiProvider === 'local') void this.refreshLocalModels();
+    if (this.activeCategory === 'ai' && isCompatibleAiProvider(s.aiProvider)) void this.refreshCompatibleModels();
   }
 
   private renderCategory(s: AppSettings): string {
@@ -257,6 +275,14 @@ export class SettingsPanel {
 
   // ── AI ────────────────────────────────────────────────────────────────────
   private renderAI(s: AppSettings): string {
+    const compatibleProvider = isCompatibleAiProvider(s.aiProvider) ? s.aiProvider : null;
+    const compatibleSettings = compatibleProvider
+      ? {
+          ...COMPATIBLE_AI_PROVIDER_DEFAULTS[compatibleProvider],
+          ...s.compatibleAiProviders?.[compatibleProvider],
+        }
+      : null;
+    const compatibleKeyUrl = compatibleProvider ? COMPATIBLE_AI_PROVIDER_KEY_URLS[compatibleProvider] : undefined;
     return `
       <h2 class="stab-section-title">AI</h2>
       <p class="stab-hint">Powers the autonomous agent in Chat AI.</p>
@@ -265,6 +291,11 @@ export class SettingsPanel {
           <option value="gemini"      ${s.aiProvider === 'gemini'      ? 'selected' : ''}>Google Gemini</option>
           <option value="openrouter"  ${s.aiProvider === 'openrouter'  ? 'selected' : ''}>OpenRouter</option>
           <option value="claude"      ${s.aiProvider === 'claude'      ? 'selected' : ''}>Anthropic Claude</option>
+          <option value="openai"      ${s.aiProvider === 'openai'      ? 'selected' : ''}>OpenAI</option>
+          <option value="deepseek"    ${s.aiProvider === 'deepseek'    ? 'selected' : ''}>DeepSeek</option>
+          <option value="groq"        ${s.aiProvider === 'groq'        ? 'selected' : ''}>Groq</option>
+          <option value="nvidia"      ${s.aiProvider === 'nvidia'      ? 'selected' : ''}>NVIDIA NIM</option>
+          <option value="custom"      ${s.aiProvider === 'custom'      ? 'selected' : ''}>Custom OpenAI-compatible</option>
           <option value="local"       ${s.aiProvider === 'local'       ? 'selected' : ''}>Local (Ollama / LM Studio)</option>
         </select>
       `)}
@@ -312,6 +343,35 @@ export class SettingsPanel {
           <datalist id="set-localModelList">${this.renderLocalModelDatalist()}</datalist>
         `, '<span id="local-ai-status">Click Detect to list the models installed on the server.</span> Pick a model that supports tool calling to let the agent edit files; other models still work as plain chat. Small models (1–4B, quantized) suit 8 GB RAM machines.')}
       ` : ''}
+      ${compatibleProvider && compatibleSettings ? `
+        ${this.row(`${COMPATIBLE_AI_PROVIDER_LABELS[compatibleProvider]} API Key`, `
+          <div class="stab-input-row">
+            <input type="password" id="set-compatibleApiKey" placeholder="API key" value="${this.escapeAttr(compatibleSettings.apiKey)}" autocomplete="off" />
+            <button type="button" class="stab-btn" id="btn-toggle-compatible-key">Show</button>
+          </div>
+        `, compatibleKeyUrl
+          ? `Create an API key at <a href="${compatibleKeyUrl}" target="_blank" rel="noopener">${COMPATIBLE_AI_PROVIDER_LABELS[compatibleProvider]} developer portal</a>. Your key is stored in NexCode settings on this device.`
+          : 'Enter the API key issued by your compatible service. Your key is stored in NexCode settings on this device.')}
+        ${this.row('API Base URL', `
+          <input type="text" id="set-compatibleBaseUrl" class="stab-input-wide" value="${this.escapeAttr(compatibleSettings.baseUrl)}" autocomplete="off" />
+        `, 'OpenAI-compatible chat completions endpoint. You can change this for proxies or self-hosted gateways.')}
+        ${this.row('Model', `
+          <div class="stab-input-row">
+            <input type="text" id="set-compatibleModel" class="stab-input-wide" list="set-compatibleModelList" placeholder="Model ID" value="${this.escapeAttr(compatibleSettings.model)}" autocomplete="off" />
+            <button type="button" class="stab-btn" id="btn-detect-compatible-models">Detect</button>
+          </div>
+          <datalist id="set-compatibleModelList">${this.renderCompatibleModelDatalist()}</datalist>
+          <span id="compatible-ai-status">${this.compatibleModelsCache.length ? `Found ${this.compatibleModelsCache.length} models.` : 'Enter a model ID or click Detect to load available models.'}</span>
+        `, 'Tool support depends on the selected model and provider.')}
+      ` : ''}
+      <div class="stab-divider"></div>
+      <h3 class="stab-subsection-title">Agent Approvals</h3>
+      ${this.row('Command Execution', `
+        <select id="set-commandApproval" class="stab-select-wide">
+          <option value="ask"  ${s.commandApproval === 'ask'  ? 'selected' : ''}>Ask for approval (Always confirm before running commands)</option>
+          <option value="auto" ${s.commandApproval === 'auto' ? 'selected' : ''}>Full access (Run commands automatically)</option>
+        </select>
+      `, 'Whether the AI agent asks for confirmation before executing shell commands.')}
       <div class="stab-divider"></div>
       <h3 class="stab-subsection-title">MCP Servers (Local AI)</h3>
       ${this.row('MCP Configuration', `
@@ -437,7 +497,11 @@ export class SettingsPanel {
     this.bind('set-hoverDelay', 'change', el => this.patch({ hoverDelay: Number((el as HTMLInputElement).value) }));
 
     // AI
-    this.bind('set-aiProvider', 'change', el => { this.patch({ aiProvider: (el as HTMLSelectElement).value as AppSettings['aiProvider'] }); this.render(); });
+    this.bind('set-aiProvider', 'change', el => {
+      this.patch({ aiProvider: (el as HTMLSelectElement).value as AppSettings['aiProvider'] });
+      this.compatibleModelsCache = [];
+      this.render();
+    });
     const geminiKey = this.container.querySelector<HTMLInputElement>('#set-geminiKey');
     geminiKey?.addEventListener('change', () => this.patch({ geminiApiKey: geminiKey.value.trim() }));
     this.bindKeyVisibility('set-geminiKey', 'btn-toggle-gemini-key');
@@ -461,8 +525,20 @@ export class SettingsPanel {
     const localModel = this.container.querySelector<HTMLInputElement>('#set-localAiModel');
     localModel?.addEventListener('change', () => this.patch({ localAiModel: localModel.value.trim() }));
     this.container.querySelector('#btn-detect-local-models')?.addEventListener('click', () => void this.refreshLocalModels());
+    const compatibleProvider = isCompatibleAiProvider(this.current.aiProvider) ? this.current.aiProvider : null;
+    if (compatibleProvider) {
+      const apiKey = this.container.querySelector<HTMLInputElement>('#set-compatibleApiKey');
+      apiKey?.addEventListener('change', () => this.patchCompatibleAiProvider(compatibleProvider, { apiKey: apiKey.value.trim() }));
+      this.bindKeyVisibility('set-compatibleApiKey', 'btn-toggle-compatible-key');
+      const baseUrl = this.container.querySelector<HTMLInputElement>('#set-compatibleBaseUrl');
+      baseUrl?.addEventListener('change', () => this.patchCompatibleAiProvider(compatibleProvider, { baseUrl: baseUrl.value.trim() }));
+      const model = this.container.querySelector<HTMLInputElement>('#set-compatibleModel');
+      model?.addEventListener('change', () => this.patchCompatibleAiProvider(compatibleProvider, { model: model.value.trim() }));
+      this.container.querySelector('#btn-detect-compatible-models')?.addEventListener('click', () => void this.refreshCompatibleModels());
+    }
     const mcpServers = this.container.querySelector<HTMLTextAreaElement>('#set-mcpServersJson');
     mcpServers?.addEventListener('change', () => this.patch({ mcpServersJson: mcpServers.value.trim() || '{\n  "mcpServers": {}\n}' }));
+    this.bind('set-commandApproval', 'change', el => this.patch({ commandApproval: (el as HTMLSelectElement).value as AppSettings['commandApproval'] }));
 
     // Terminal
     this.bind('set-terminalShell', 'change', el => this.patch({ terminalShell: (el as HTMLSelectElement).value as AppSettings['terminalShell'] }));
@@ -506,6 +582,24 @@ export class SettingsPanel {
     this.onChange(partial);
   }
 
+  private patchCompatibleAiProvider(
+    provider: CompatibleAiProvider,
+    partial: Partial<CompatibleAiProviderSettings>,
+  ): void {
+    const settings = {
+      ...COMPATIBLE_AI_PROVIDER_DEFAULTS[provider],
+      ...this.current.compatibleAiProviders?.[provider],
+      ...partial,
+    };
+    this.compatibleModelsCache = [];
+    this.patch({
+      compatibleAiProviders: {
+        ...this.current.compatibleAiProviders,
+        [provider]: settings,
+      },
+    });
+  }
+
   async refreshGeminiModels(): Promise<void> {
     try {
       const models = await window.electronAPI.listGeminiModels();
@@ -532,8 +626,36 @@ export class SettingsPanel {
     }
   }
 
+  async refreshCompatibleModels(): Promise<void> {
+    const provider = this.current.aiProvider;
+    if (!isCompatibleAiProvider(provider)) return;
+    const status = this.container.querySelector<HTMLElement>('#compatible-ai-status');
+    const button = this.container.querySelector<HTMLButtonElement>('#btn-detect-compatible-models');
+    if (status) status.textContent = `Loading ${COMPATIBLE_AI_PROVIDER_LABELS[provider]} models…`;
+    if (button) button.disabled = true;
+    try {
+      this.compatibleModelsCache = await window.electronAPI.listCompatibleModels(provider);
+    } catch {
+      this.compatibleModelsCache = [];
+    } finally {
+      if (button) button.disabled = false;
+    }
+    const list = this.container.querySelector<HTMLElement>('#set-compatibleModelList');
+    if (list) list.innerHTML = this.renderCompatibleModelDatalist();
+    const currentStatus = this.container.querySelector<HTMLElement>('#compatible-ai-status');
+    if (currentStatus) {
+      currentStatus.textContent = this.compatibleModelsCache.length
+        ? `Found ${this.compatibleModelsCache.length} model(s).`
+        : 'No models returned. Check the API key and base URL, or enter a model ID manually.';
+    }
+  }
+
   private renderLocalModelDatalist(): string {
     return this.localModelsCache.map(m => `<option value="${this.escapeAttr(m.value)}"></option>`).join('');
+  }
+
+  private renderCompatibleModelDatalist(): string {
+    return this.compatibleModelsCache.map((model) => `<option value="${this.escapeAttr(model.value)}"></option>`).join('');
   }
 
   private renderGeminiModelOptions(selectedModel: string): string {

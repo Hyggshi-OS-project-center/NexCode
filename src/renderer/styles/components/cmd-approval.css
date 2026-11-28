@@ -1,0 +1,135 @@
+/* ── AI Command Approval Dialog ──────────────────────────────────────────── */
+
+.cmd-approval-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: menuPop 0.15s ease;
+}
+
+.cmd-approval-dialog {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  width: min(480px, 92vw);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Header */
+.cmd-approval-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.cmd-approval-header svg {
+  color: var(--accent, #0078d4);
+  flex-shrink: 0;
+}
+
+/* Body */
+.cmd-approval-body {
+  padding: 16px 20px 10px;
+}
+
+.cmd-approval-desc {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin: 0 0 10px;
+}
+
+.cmd-approval-code {
+  background: var(--bg-surface, #1e1e1e);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
+  max-height: 160px;
+  overflow-y: auto;
+  line-height: 1.6;
+}
+
+/* Actions row */
+.cmd-approval-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 18px 15px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.cmd-approval-auto-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.cmd-approval-auto-label input[type="checkbox"] {
+  accent-color: var(--accent, #0078d4);
+  cursor: pointer;
+}
+
+.cmd-approval-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.cmd-approval-btns .btn {
+  padding: 6px 18px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--transition), border-color var(--transition);
+  font-family: inherit;
+}
+
+.cmd-approval-btns .btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.cmd-approval-btns .btn-save {
+  background: var(--accent, #0078d4);
+  border-color: var(--accent, #0078d4);
+  color: #fff;
+}
+
+.cmd-approval-btns .btn-save:hover {
+  filter: brightness(1.12);
+}
+
+.cmd-approval-btns .btn-cancel {
+  color: var(--text-danger, #e81123);
+}
+
+.cmd-approval-btns .btn-cancel:hover {
+  background: rgba(232, 17, 35, 0.08);
+  border-color: var(--text-danger, #e81123);
+}

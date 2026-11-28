@@ -22,7 +22,7 @@
     "Devtools": "concurrently \"npm run dev:renderer\" \"npm run dev:electron-devtools\"",
     "dev": "concurrently \"npm run dev:renderer\" \"npm run dev:electron\"",
     "dev:vite": "cross-env NODE_ENV=development vite --config vite.config.ts",
-    "dev:electron": "wait-on -t 60000 http://localhost:5173 && npm run build:main && cross-env VITE_DEV_SERVER=1 electron . --no-sandbox",
+    "dev:electron": "wait-on -t 60000 http://localhost:5173 && npm run build:main && cross-env VITE_DEV_SERVER=1 node scripts/start-electron.mjs",
     "dev:renderer": "cross-env NODE_ENV=development vite --config vite.config.ts",
     "icons": "node scripts/generate-icons.mjs && node scripts/ensure-default-win32-icon.mjs && node scripts/normalize-win32-icons.mjs && node scripts/copy-win32-icons.mjs",
     "build": "cross-env NODE_OPTIONS=\"--max-old-space-size=4096\" npm run icons && npm run build:main && npm run build:renderer",
@@ -42,17 +42,14 @@
     "packfast:portable:linux": "npm run rebuild:native:offline && npm run buildfast && node scripts/pack-portable.mjs --linux",
     "rebuild:native": "electron-builder install-app-deps",
     "rebuild:native:offline": "node scripts/rebuild-native-offline.mjs",
-    "start": "electron . --no-sandbox",
-    "startno-sandbox": "electron .",
+    "start": "node scripts/start-electron.mjs",
+    "startno-sandbox": "node scripts/start-electron.mjs --no-sandbox",
+    "test": "npm run build:main && node --test tests/*.test.cjs",
     "check": "npm run typecheck && npm run build:main && npm run build:renderer",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit"
   },
   "dependencies": {
-    "build": "^0.1.4",
-    "electron-updater": "^6.8.3",
-    "npm": "^12.2.1",
-    "run": "^2.1.10",
-    "start": "^5.1.0"
+    "electron-updater": "^6.8.3"
   },
   "optionalDependencies": {
     "node-pty": "^1.1.0"
@@ -70,7 +67,7 @@
     "concurrently": "^9.1.2",
     "cross-env": "^10.1.0",
     "decode-ico": "^0.4.1",
-    "electron": "43.8.3",
+    "electron": "43.8.7",
     "electron-builder": "^25.1.8",
     "fflate": "^0.8.3",
     "monaco-editor": "^0.55.1",
@@ -212,7 +209,7 @@
     }
   },
   "allowScripts": {
-    "electron@43.8.3": true,
+    "electron@43.8.7": true,
     "esbuild@0.25.12": true,
     "sharp@0.33.5": true,
     "node-pty@1.1.0": true

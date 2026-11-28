@@ -155,12 +155,20 @@ export class VsixExtensionStore {
         if (manifest.main) {
           const moduleCode = await this.loadExtensionModule(manifest.main, raw, sourcePath);
           if (moduleCode) {
-            const blobUrl = URL.createObjectURL(new Blob([moduleCode], { type: 'text/javascript' }));
+            const commonJs = /\bmodule\.exports\b|\bexports(?:\.|\[)|Object\.defineProperty\(exports/.test(moduleCode);
+            const apiGlobalKey = '__NEXCODE_EXTENSION_VSCODE_API__';
+            const globalWindow = globalThis as typeof globalThis & Record<string, unknown>;
+            globalWindow[apiGlobalKey] = api;
+            const source = commonJs
+              ? `const module = { exports: {} };\nconst exports = module.exports;\nconst vscodeApi = globalThis.${apiGlobalKey};\nconst require = (id) => {\n  if (id === 'vscode') return vscodeApi;\n  // Polyfill commonly required Node built-ins that extensions may import.\n  // These run in a browser context so we provide safe browser-compatible stubs.\n  if (id === 'util') return {\n    promisify: (fn) => (...args) => new Promise((res, rej) => fn(...args, (err, val) => err ? rej(err) : res(val))),\n    inspect: (v) => JSON.stringify(v),\n    format: (...args) => args.map(String).join(' '),\n    isString: (v) => typeof v === 'string',\n    isArray: Array.isArray,\n    deprecate: (fn) => fn,\n    inherits: (ctor, superCtor) => { ctor.prototype = Object.create(superCtor.prototype, { constructor: { value: ctor, writable: true, configurable: true } }); },\n  };\n  if (id === 'path') return {\n    join: (...parts) => parts.join('/').replace(/\\/+/g, '/'),\n    dirname: (p) => p.replace(/\\/[^/]+$/, '') || '.',\n    basename: (p, ext) => { const b = p.split('/').pop() || ''; return ext && b.endsWith(ext) ? b.slice(0, -ext.length) : b; },\n    extname: (p) => { const m = p.match(/\\.[^.]+$/); return m ? m[0] : ''; },\n    resolve: (...parts) => parts.join('/').replace(/\\/+/g, '/'),\n    sep: '/',\n  };\n  throw new Error('Extension dependency is not available in NexCode: ' + id);\n};\n${moduleCode}\nexport const __nexcodeCommonJs = true;\nexport default module.exports;`
+              : moduleCode;
+            const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
             try {
               const mod = await import(/* @vite-ignore */ blobUrl);
               await this.invokeActivate(mod, api, context);
             } finally {
               URL.revokeObjectURL(blobUrl);
+              delete globalWindow[apiGlobalKey];
             }
           }
         }
@@ -201,9 +209,18 @@ export class VsixExtensionStore {
   }
 
   private async invokeActivate(mod: unknown, api: ExtensionApi, context: ExtensionContext): Promise<void> {
-    const candidate = mod as { activate?: (api: ExtensionApi, context: ExtensionContext) => void | Promise<void> };
-    if (typeof candidate.activate === 'function') {
-      await candidate.activate(api, context);
+    const loaded = mod as {
+      __nexcodeCommonJs?: boolean;
+      activate?: (api: ExtensionApi, context: ExtensionContext) => void | Promise<void>;
+      default?: { activate?: (api: ExtensionApi, context: ExtensionContext) => void | Promise<void> };
+    };
+    const candidate = typeof loaded.activate === 'function' ? loaded : loaded.default;
+    if (typeof candidate?.activate === 'function') {
+      if (loaded.__nexcodeCommonJs) {
+        await (candidate.activate as unknown as (context: ExtensionContext, api: ExtensionApi) => void | Promise<void>)(context, api);
+      } else {
+        await candidate.activate(api, context);
+      }
     }
   }
 

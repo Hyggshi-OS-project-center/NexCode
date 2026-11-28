@@ -215,7 +215,22 @@ const IGNORED_DIR_NAMES = new Set([
 ]);
 
 const DEFAULT_SEARCH_EXTENSIONS = [
-  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.md', '.html', '.css', '.py', '.rs', '.go', '.java', '.c', '.cpp', '.h', '.hpp',
+  // Web / JS ecosystem
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.md', '.html', '.css', '.scss', '.sass', '.less', '.vue', '.svelte',
+  // Systems languages
+  '.py', '.rs', '.go', '.c', '.cpp', '.h', '.hpp', '.cc', '.hh', '.zig', '.v',
+  // JVM / Mobile
+  '.java', '.kt', '.kts', '.scala', '.groovy', '.gradle',
+  // .NET
+  '.cs', '.fs', '.vb',
+  // Ruby / PHP / Perl
+  '.rb', '.php', '.pl', '.pm',
+  // Shell / Config
+  '.sh', '.bash', '.zsh', '.fish', '.ps1', '.bat', '.cmd',
+  '.toml', '.yaml', '.yml', '.xml', '.ini', '.env', '.conf', '.config',
+  // Other popular languages
+  '.swift', '.dart', '.lua', '.ex', '.exs', '.erl', '.hrl', '.elm', '.clj', '.cljs',
+  '.hs', '.ml', '.mli', '.r', '.jl', '.nim', '.cr', '.d',
 ];
 
 const MAX_SEARCH_MATCHES = 200;
@@ -563,3 +578,37 @@ export const AGENT_WORKFLOW_INSTRUCTIONS = [
   'After write_file succeeds, briefly confirm what you did in plain language, then stop unless another tool result shows that more work is required.',
   'Be concise and proactive.',
 ].join('\n');
+
+/**
+ * Loads project-level agent instructions from well-known files in the
+ * workspace, in priority order:
+ *   1. .agents/AGENTS.md  (NexCode-native)
+ *   2. AGENTS.md          (repo root)
+ *   3. .codex/CODEX.md   (Codex-compatible)
+ *   4. CLAUDE.md          (Claude-compatible, repo root)
+ *
+ * Returns the content of the first file found, or null if none exist.
+ * Silently ignores missing files and read errors.
+ */
+export async function loadProjectInstructions(workspacePath: string | null): Promise<string | null> {
+  if (!workspacePath) return null;
+
+  const candidates = [
+    path.join(workspacePath, '.agents', 'AGENTS.md'),
+    path.join(workspacePath, 'AGENTS.md'),
+    path.join(workspacePath, '.codex', 'CODEX.md'),
+    path.join(workspacePath, 'CLAUDE.md'),
+  ];
+
+  for (const candidate of candidates) {
+    try {
+      const content = await fs.promises.readFile(candidate, 'utf-8');
+      const trimmed = content.trim();
+      if (trimmed) return trimmed;
+    } catch {
+      // File does not exist or is unreadable — try next candidate.
+    }
+  }
+
+  return null;
+}

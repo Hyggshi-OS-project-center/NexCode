@@ -126,7 +126,7 @@ export function showEasterEggWindow(parent: BrowserWindow | null): void {
       preload: path.join(__dirname, 'easterEggPreload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -148,4 +148,8 @@ export function closeEasterEggWindow(): void {
   if (easterEggWindow && !easterEggWindow.isDestroyed()) {
     easterEggWindow.close();
   }
+}
+
+export function getEasterEggWindow(): BrowserWindow | null {
+  return easterEggWindow && !easterEggWindow.isDestroyed() ? easterEggWindow : null;
 }

@@ -8,6 +8,8 @@ import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell, type NativeIma
 import fs from 'fs';
 import path from 'path';
 import { registerIpcHandlers, shutdownTerminals } from './ipc/handlers';
+import { getAboutWindow } from './about/aboutWindow';
+import { getEasterEggWindow } from './easterEgg/easterEggWindow';
 import {
   parseOpenPathsFromArgv,
   queueOpenPaths,
@@ -16,9 +18,8 @@ import {
 } from './openFiles';
 import { shortcutFromInput } from '../shared/shortcuts';
 import { UpdateService } from './update/UpdateService';
+import { isTrustedIpcEvent } from './ipc/trustedIpc';
 
-// Disable sandbox for AppImage compatibility (SUID sandbox helper cannot be configured in FUSE mounts)
-app.commandLine.appendSwitch('no-sandbox');
 const APP_NAME = 'NexCode IDE';
 const CRASH_ISSUES_URL = 'https://github.com/Hyggshi-OS-project-center/NexCode/issues';
 /** Try loading crash.ogg from .nexcode/extensions first, then fall back to built-in */
@@ -129,7 +130,7 @@ async function playCrashAudio(): Promise<void> {
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false,
+        sandbox: true,
       },
     });
 
@@ -152,6 +153,7 @@ process.on('uncaughtException', showCrashMessage);
 process.on('unhandledRejection', showCrashMessage);
 
 ipcMain.on('app:reportCrash', (_event, detail: { message: string; stack?: string; source?: string }) => {
+  if (!isTrustedIpcEvent(_event, [mainWindow?.webContents, agentWindow?.webContents].filter(Boolean) as Electron.WebContents[])) return;
   const message = detail?.message || 'Renderer crash';
   const stack = detail?.stack ? `\n\n${detail.stack}` : '';
   showCrashMessage(new Error(`${detail?.source ? `[${detail.source}] ` : ''}${message}${stack}`));
@@ -191,6 +193,23 @@ function resolveAppIcon(): NativeImage | undefined {
   return image.isEmpty() ? undefined : image;
 }
 
+function restrictTopLevelNavigation(window: BrowserWindow): void {
+  window.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      const current = new URL(window.webContents.getURL());
+      const target = new URL(targetUrl);
+      const sameRenderer =
+        current.protocol === target.protocol &&
+        (current.protocol === 'file:'
+          ? current.pathname === target.pathname
+          : current.origin === target.origin);
+      if (!sameRenderer) event.preventDefault();
+    } catch {
+      event.preventDefault();
+    }
+  });
+}
+
 function createWindow(): void {
   const icon = resolveAppIcon();
   mainWindow = new BrowserWindow({
@@ -207,7 +226,7 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: true,
       spellcheck: false, // dictionary load costs a few MB at idle, not needed for a code editor
       v8CacheOptions: 'bypassHeatCheck',
@@ -219,6 +238,7 @@ function createWindow(): void {
   });
 
   mainWindow.webContents.setZoomFactor(1);
+  restrictTopLevelNavigation(mainWindow);
 
   let windowShown = false;
   const showMainWindow = (): void => {
@@ -279,11 +299,15 @@ function createWindow(): void {
     return { action: 'deny' };
   });
 
-  // Strip X-Frame-Options and Content-Security-Policy frame-ancestors
-  // to allow embedding external sites in the browser view iframe
+  // External sites are only embedded in the sandboxed BrowserView iframe.
+  // Do not alter response protections on the app's top-level renderer.
   mainWindow.webContents.session.webRequest.onHeadersReceived(
     { urls: ['*://*/*'] },
     (details, callback) => {
+      if (details.resourceType !== 'subFrame') {
+        callback({ responseHeaders: details.responseHeaders });
+        return;
+      }
       if (details.responseHeaders) {
         // Remove X-Frame-Options
         delete details.responseHeaders['x-frame-options'];
@@ -426,11 +450,12 @@ function createOrFocusAgentWindow(): void {
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       backgroundThrottling: true,
     },
   });
 
+  restrictTopLevelNavigation(agentWindow);
   void agentWindow.loadFile(rendererPath);
   agentWindow.on('closed', () => {
     agentWindow = null;
@@ -459,16 +484,22 @@ app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return;
 
   updateService = new UpdateService(() => mainWindow);
-  registerIpcHandlers(() => mainWindow, updateService);
+  registerIpcHandlers(() => mainWindow, updateService, () => [mainWindow, agentWindow, getAboutWindow(), getEasterEggWindow()]);
 
-  ipcMain.handle('fs:readFileBinary', async (_event, filePath: string) => {
+  ipcMain.handle('fs:readFileBinary', async (event, filePath: string) => {
+    if (!isTrustedIpcEvent(event, [mainWindow?.webContents, agentWindow?.webContents].filter(Boolean) as Electron.WebContents[])) {
+      throw new Error('IPC request rejected from an untrusted frame');
+    }
     const buf = await fs.promises.readFile(filePath);
     return new Uint8Array(buf);
   });
 
   // Serve the crash audio as a base64 data URL so the renderer can play it
   // from the resolved path (handles both built-in and user-overridden crash.ogg)
-  ipcMain.handle('app:getCrashAudio', async () => {
+  ipcMain.handle('app:getCrashAudio', async (event) => {
+    if (!isTrustedIpcEvent(event, [mainWindow?.webContents].filter(Boolean) as Electron.WebContents[])) {
+      throw new Error('IPC request rejected from an untrusted frame');
+    }
     try {
       const buf = await fs.promises.readFile(CRASH_OGG_PATH);
       const base64 = buf.toString('base64');
@@ -478,18 +509,33 @@ app.whenReady().then(() => {
     }
   });
 
-  ipcMain.handle('update:check', async () => {
+  ipcMain.handle('update:check', async (event) => {
+    if (!isTrustedIpcEvent(event, [mainWindow?.webContents].filter(Boolean) as Electron.WebContents[])) {
+      throw new Error('IPC request rejected from an untrusted frame');
+    }
     return updateService ? await updateService.checkForUpdates(false) : { available: false };
   });
-  ipcMain.handle('update:start', () => updateService?.downloadAndInstall());
-  ipcMain.on('agent:open', () => createOrFocusAgentWindow());
-  ipcMain.on('agent-window:minimize', () => agentWindow?.minimize());
-  ipcMain.on('agent-window:maximize', () => {
+  ipcMain.handle('update:start', (event) => {
+    if (!isTrustedIpcEvent(event, [mainWindow?.webContents].filter(Boolean) as Electron.WebContents[])) {
+      throw new Error('IPC request rejected from an untrusted frame');
+    }
+    return updateService?.downloadAndInstall();
+  });
+  ipcMain.on('agent:open', (event) => {
+    if (isTrustedIpcEvent(event, [mainWindow?.webContents].filter(Boolean) as Electron.WebContents[])) createOrFocusAgentWindow();
+  });
+  ipcMain.on('agent-window:minimize', (event) => {
+    if (!isTrustedIpcEvent(event, [agentWindow?.webContents].filter(Boolean) as Electron.WebContents[])) return;
+    agentWindow?.minimize();
+  });
+  ipcMain.on('agent-window:maximize', (event) => {
+    if (!isTrustedIpcEvent(event, [agentWindow?.webContents].filter(Boolean) as Electron.WebContents[])) return;
     if (!agentWindow) return;
     if (agentWindow.isMaximized()) agentWindow.unmaximize();
     else agentWindow.maximize();
   });
-  ipcMain.on('window:toggleDevtools', () => {
+  ipcMain.on('window:toggleDevtools', (event) => {
+    if (!isTrustedIpcEvent(event, [mainWindow?.webContents].filter(Boolean) as Electron.WebContents[])) return;
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.webContents.isDevToolsOpened()) {
         mainWindow.webContents.closeDevTools();
@@ -498,8 +544,15 @@ app.whenReady().then(() => {
       }
     }
   });
-  ipcMain.on('agent-window:close', () => agentWindow?.close());
-  ipcMain.handle('agent-window:is-maximized', () => agentWindow?.isMaximized() ?? false);
+  ipcMain.on('agent-window:close', (event) => {
+    if (isTrustedIpcEvent(event, [agentWindow?.webContents].filter(Boolean) as Electron.WebContents[])) agentWindow?.close();
+  });
+  ipcMain.handle('agent-window:is-maximized', (event) => {
+    if (!isTrustedIpcEvent(event, [agentWindow?.webContents].filter(Boolean) as Electron.WebContents[])) {
+      throw new Error('IPC request rejected from an untrusted frame');
+    }
+    return agentWindow?.isMaximized() ?? false;
+  });
   queueOpenPaths(parseOpenPathsFromArgv(process.argv));
   createWindow();
 

@@ -68,9 +68,11 @@ export class TabManager {
       path === RELEASE_NOTES_TAB_PATH
         ? "What's New"
         : path === WELCOME_TAB_PATH
-          ? 'Welcome'
-          : path === '__nexcode_settings__'
-            ? 'Settings'
+            ? 'Welcome'
+            : path === '__nexcode_settings__'
+              ? 'Settings'
+              : path.startsWith('__nexcode_extension__/')
+                ? `Extension: ${path.slice('__nexcode_extension__/'.length).split('.').at(-1) ?? 'Details'}`
             : path.split(/[/\\]/).pop() ?? path;
     const existing = this.tabs.find((t) => t.path === path);
     if (!existing) {

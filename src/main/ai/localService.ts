@@ -141,11 +141,12 @@ function requestLocal(
   urlString: string,
   body: string | null,
   timeoutMs: number,
+  extraHeaders: Record<string, string> = {},
 ): Promise<HttpResult> {
   return new Promise((resolve, reject) => {
     const url = new URL(urlString);
     const transport = url.protocol === 'https:' ? https : http;
-    const headers: Record<string, string | number> = { Accept: 'application/json' };
+    const headers: Record<string, string | number> = { Accept: 'application/json', ...extraHeaders };
     if (body !== null) {
       headers['Content-Type'] = 'application/json';
       headers['Content-Length'] = Buffer.byteLength(body);
@@ -172,9 +173,15 @@ function requestLocal(
   });
 }
 
-function describeConnectionError(baseUrl: string, err: unknown): string {
+function describeConnectionError(baseUrl: string, err: unknown, providerName = 'Local AI'): string {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   const message = err instanceof Error ? err.message : String(err);
+  if (providerName !== 'Local AI') {
+    if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EHOSTUNREACH') {
+      return `Cannot reach ${providerName} at ${baseUrl}. Check the base URL and your network connection.`;
+    }
+    return `${providerName} request failed: ${message}`;
+  }
   if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EHOSTUNREACH') {
     return (
       `Cannot reach the local AI server at ${baseUrl}. ` +
@@ -238,9 +245,10 @@ function extractErrorMessage(raw: string, json: LocalResponse | null): string {
  * Lists models the local server exposes through `GET {baseUrl}/models`.
  * Throws when the server is unreachable; the IPC handler turns that into an empty list.
  */
-export async function listLocalModels(baseUrlRaw: string): Promise<ListedModel[]> {
+export async function listLocalModels(baseUrlRaw: string, apiKey?: string): Promise<ListedModel[]> {
   const baseUrl = normalizeLocalBaseUrl(baseUrlRaw);
-  const { status, raw } = await requestLocal('GET', `${baseUrl}/models`, null, MODELS_TIMEOUT_MS);
+  const headers: Record<string, string> = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
+  const { status, raw } = await requestLocal('GET', `${baseUrl}/models`, null, MODELS_TIMEOUT_MS, headers);
   if (status >= 400) throw new Error(`Local AI server returned HTTP ${status}`);
 
   const data = JSON.parse(raw) as LocalModelsResponse;
@@ -506,27 +514,32 @@ export async function chatWithLocal(
   editorContext: AiEditorContext | null = null,
   callbacks: AiStreamCallbacks = {},
   mcpSession: McpSession | null = null,
+  providerOptions: { apiKey?: string; providerName?: string } = {},
 ): Promise<AiChatResult> {
+  const providerName = providerOptions.providerName ?? 'Local AI';
+  const authHeaders: Record<string, string> = providerOptions.apiKey
+    ? { Authorization: `Bearer ${providerOptions.apiKey}` }
+    : {};
   let baseUrl: string;
   try {
     baseUrl = normalizeLocalBaseUrl(baseUrlRaw);
   } catch (err) {
-    return { error: `Invalid local AI server URL: ${err instanceof Error ? err.message : String(err)}` };
+    return { error: `Invalid ${providerName} base URL: ${err instanceof Error ? err.message : String(err)}` };
   }
 
   // No model chosen yet → use the first one the server reports, so "it just works" after `ollama pull`.
   let selectedModel = model.trim();
   if (!selectedModel) {
     try {
-      const available = await listLocalModels(baseUrl);
+      const available = await listLocalModels(baseUrl, providerOptions.apiKey);
       selectedModel = pickDefaultModel(available);
     } catch (err) {
-      return { error: describeConnectionError(baseUrl, err) };
+      return { error: describeConnectionError(baseUrl, err, providerName) };
     }
     if (!selectedModel) {
       return {
         error:
-          `The local AI server at ${baseUrl} has no models installed. ` +
+          `${providerName} at ${baseUrl} returned no models. ` +
           'Pull one first (e.g. `ollama pull <model>`), then pick it in Settings → AI.',
       };
     }
@@ -633,6 +646,7 @@ export async function chatWithLocal(
       },
     };
     logToolLoop(iteration, 'requesting model', {
+      provider: providerName,
       toolsEnabled: useTools,
       streaming: streamThisTurn,
       conversationMessages: conversation.length,
@@ -659,7 +673,7 @@ export async function chatWithLocal(
       try {
         streamed = (await streamOpenAiCompatibleTurn({
           url: `${baseUrl}/chat/completions`,
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body,
           timeoutMs: CHAT_TIMEOUT_MS,
           transcript,
@@ -673,7 +687,7 @@ export async function chatWithLocal(
             : { error: 'Cancelled.', actions: actions.length > 0 ? actions : undefined };
         }
         if (actions.length > 0) return completedActionsFallback(actions);
-        return { error: describeConnectionError(baseUrl, err) };
+        return { error: describeConnectionError(baseUrl, err, providerName) };
       }
 
       if (streamed.error) {
@@ -685,10 +699,12 @@ export async function chatWithLocal(
       }
     } else {
       try {
-        ({ status, raw } = await requestLocal('POST', `${baseUrl}/chat/completions`, body, CHAT_TIMEOUT_MS));
+        ({ status, raw } = await requestLocal(
+          'POST', `${baseUrl}/chat/completions`, body, CHAT_TIMEOUT_MS, authHeaders,
+        ));
       } catch (err) {
         if (actions.length > 0) return completedActionsFallback(actions);
-        return { error: describeConnectionError(baseUrl, err) };
+        return { error: describeConnectionError(baseUrl, err, providerName) };
       }
 
       try {
@@ -717,7 +733,7 @@ export async function chatWithLocal(
           error: `Model "${selectedModel}" is not available on the local server. Pull/load it first, or pick another model in Settings → AI. (${message})`,
         };
       }
-      return { error: `Local AI error: ${message}${status ? ` (HTTP ${status})` : ''}` };
+      return { error: `${providerName} error: ${message}${status ? ` (HTTP ${status})` : ''}` };
     }
 
     const message = json.choices?.[0]?.message;
@@ -863,4 +879,47 @@ export async function chatWithLocal(
   }
   if (actions.length > 0) return completedActionsFallback(actions);
   return { error: `Agent stopped after reaching maximum iterations (${MAX_ITERATIONS}).` };
+}
+
+export async function chatWithOpenAiCompatible(
+  providerName: string,
+  apiKey: string,
+  baseUrl: string,
+  model: string,
+  messages: AiChatMessage[],
+  workspacePath: string | null,
+  editorContext: AiEditorContext | null = null,
+  callbacks: AiStreamCallbacks = {},
+  mcpSession: McpSession | null = null,
+): Promise<AiChatResult> {
+  if (!apiKey.trim()) return { error: `No ${providerName} API key configured. Open Settings → AI and add your API key.` };
+  try {
+    validateHostedBaseUrl(baseUrl);
+  } catch (error) {
+    return { error: `Invalid ${providerName} base URL: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  return chatWithLocal(
+    baseUrl,
+    model,
+    messages,
+    workspacePath,
+    editorContext,
+    callbacks,
+    mcpSession,
+    { apiKey, providerName },
+  );
+}
+
+export async function listOpenAiCompatibleModels(baseUrl: string, apiKey: string): Promise<ListedModel[]> {
+  if (!apiKey.trim()) throw new Error('An API key is required to list models.');
+  validateHostedBaseUrl(baseUrl);
+  return listLocalModels(baseUrl, apiKey);
+}
+
+function validateHostedBaseUrl(baseUrl: string): void {
+  const normalized = normalizeLocalBaseUrl(baseUrl);
+  const parsed = new URL(normalized);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('Hosted provider URLs must use HTTPS and cannot include credentials, queries, or fragments.');
+  }
 }

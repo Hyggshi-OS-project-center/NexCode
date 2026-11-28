@@ -6,7 +6,7 @@ import https from 'https';
 import type { AiAgentAction, AiChatMessage, AiChatResult, AiEditorContext } from '../../shared/types';
 import type { ListedModel } from './geminiService';
 import type { McpSession } from './mcpService';
-import { AGENT_WORKFLOW_INSTRUCTIONS, AgentRunState, executeAgentTool, toClaudeTools } from './agentTools';
+import { AGENT_WORKFLOW_INSTRUCTIONS, AgentRunState, executeAgentTool, loadProjectInstructions, toClaudeTools } from './agentTools';
 import {
   AiAbortError,
   isAbortError,
@@ -223,10 +223,12 @@ export async function chatWithClaude(
     : 'No workspace folder is open. Ask the user to open a folder, or use absolute paths.';
   const editorHint = formatEditorContext(editorContext);
 
+  const projectInstructions = await loadProjectInstructions(workspacePath);
   const systemPrompt = [
     `You are an autonomous AI Agent in NexCode IDE with Copilot-style editor control. ${workspaceHint}`,
     editorHint,
     'When the user asks to fix, refactor, explain, continue, or add code without naming a file, use the active editor context.',
+    projectInstructions ? `[Project Instructions]\n${projectInstructions}` : null,
     AGENT_WORKFLOW_INSTRUCTIONS,
   ]
     .filter(Boolean)

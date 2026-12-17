@@ -36,7 +36,11 @@ jobs:
             xvfb \
             libgbm-dev \
             libasound2-dev \
-            rpm
+            rpm \
+            ruby \
+            ruby-dev \
+            build-essential
+          sudo gem install --no-document fpm
 
       - name: Install dependencies
         run: npm ci
@@ -45,6 +49,8 @@ jobs:
         run: bash scripts/build-app-all-linux-platform.sh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          USE_SYSTEM_FPM: "true"
+          DEBUG: "electron-builder"
 
       - name: Upload Linux packages
         uses: actions/upload-artifact@v7

@@ -11,22 +11,30 @@
  * - A "Thinking…" state covers the gap before the first fragment, and the
  *   Send button becomes a Stop button that aborts the request for real.
  */
-import type {
-  AiAgentAction,
-  AiChatAttachment,
-  AiChatMessage,
-  AiChatResult,
-  AiEditorContext,
-  AiStreamStatus,
-  AppSettings,
+import {
+  COMPATIBLE_AI_PROVIDER_DEFAULTS,
+  isCompatibleAiProvider,
+  type AiAgentAction,
+  type AiChatAttachment,
+  type AiChatMessage,
+  type AiChatResult,
+  type AiContextItem,
+  type AiEditorContext,
+  type AiImageAspectRatio,
+  type AiStreamStatus,
+  type AiThinkingLevel,
+  type AppSettings,
 } from '../../../shared/types';
+import { formatImageSize, processImageForAi } from '../../utils/imageProcessor';
 import { bindReliableTextFocus } from '../../utils/textInputFocus';
 
 interface ChatDisplayMessage {
   id: number;
   role: 'user' | 'model';
   text: string;
+  reasoning?: string;
   attachments?: AiChatAttachment[];
+  contextItems?: AiContextItem[];
   error?: boolean;
   actions?: AiAgentAction[];
 }
@@ -89,6 +97,22 @@ const OPENROUTER_MODEL_FALLBACK = [
   { value: 'qwen/qwen3.7-max', label: 'Qwen 3.7 Max (vision)', supportsImages: true },
 ] as const;
 
+interface SlashCommandItem {
+  command: string;
+  description: string;
+  insertText?: string;
+  action?: 'imagine' | 'search' | 'context' | 'think' | 'clear' | 'new';
+}
+
+const SLASH_COMMANDS: SlashCommandItem[] = [
+  { command: '/imagine', description: 'Generate an AI image from a prompt', insertText: '/imagine ', action: 'imagine' },
+  { command: '/search', description: 'Search the web for docs, APIs, or errors', insertText: '/search ', action: 'search' },
+  { command: '/context', description: 'Attach @file, @folder, @active, or @git context', action: 'context' },
+  { command: '/think', description: 'Cycle Thinking / Reasoning effort (Off/Low/Med/High)', action: 'think' },
+  { command: '/clear', description: 'Clear current chat messages', action: 'clear' },
+  { command: '/new', description: 'Start a new conversation', action: 'new' },
+];
+
 export class ChatPanel {
   private container: HTMLElement;
   private messages: ChatDisplayMessage[] = [];
@@ -96,6 +120,15 @@ export class ChatPanel {
   private history: AiChatMessage[] = [];
   private processItems: ChatProcessItem[] = [];
   private pendingAttachments: AiChatAttachment[] = [];
+  private pendingContextItems: AiContextItem[] = [];
+  private workspaceIndexCache: { workspace: string | null; files: string[]; folders: string[]; fetchedAt: number } | null = null;
+  private contextPopoverOpen = false;
+  private contextTriggerStart = -1;
+  private contextMatches: AiContextItem[] = [];
+  private contextActiveIdx = 0;
+  private slashPopoverOpen = false;
+  private slashMatches: SlashCommandItem[] = [];
+  private slashActiveIdx = 0;
   private loading = false;
   private mounted = false;
   private onOpenSettings: () => void;
@@ -114,6 +147,10 @@ export class ChatPanel {
   private streamPending = '';
   /** Text already painted into the streaming bubble. */
   private streamPainted = '';
+  /** Reasoning text received from the model but not yet painted. */
+  private streamReasoningPending = '';
+  /** Reasoning text already painted into the streaming bubble. */
+  private streamReasoningPainted = '';
   /** True once the server has finished sending; the painter then drains. */
   private streamEnded = false;
   /** requestAnimationFrame handle for the painter. */
@@ -125,6 +162,8 @@ export class ChatPanel {
    * streaming bubble. Mutated in-place — no full list re-render needed.
    */
   private streamingTextEl: HTMLElement | null = null;
+  private streamingReasoningEl: HTMLElement | null = null;
+  private streamingReasoningDetailsEl: HTMLDetailsElement | null = null;
   /** IPC subscriptions to tear down when the panel goes away. */
   private disposers: (() => void)[] = [];
 
@@ -139,6 +178,13 @@ export class ChatPanel {
 
   private messagesEl!: HTMLElement;
   private processEl!: HTMLElement;
+  private composerEl!: HTMLElement;
+  private contextChipsEl!: HTMLElement;
+  private contextPopoverEl!: HTMLElement;
+  private dropOverlayEl!: HTMLElement;
+  private thinkingBtn!: HTMLButtonElement;
+  private webSearchBtn!: HTMLButtonElement;
+  private ratioBtn!: HTMLButtonElement;
   private inputEl!: HTMLTextAreaElement;
   private fileInputEl!: HTMLInputElement;
   private attachmentsEl!: HTMLElement;
@@ -181,6 +227,7 @@ export class ChatPanel {
   updateSettings(): void {
     if (!this.mounted) return;
     this.renderSettingsBar();
+    this.updateComposerToggles();
   }
 
   private render(): void {
@@ -225,38 +272,59 @@ export class ChatPanel {
         <div class="chat-context-bar hidden" id="chat-context-bar"></div>
         <div class="chat-process-section hidden" id="chat-process-section"></div>
         <div class="chat-messages" id="chat-messages-list"></div>
-        <div class="chat-input-area">
+        <div class="chat-composer" id="chat-composer">
+          <div class="chat-context-popover hidden" id="chat-context-popover"></div>
+          <div class="chat-drop-overlay hidden" id="chat-drop-overlay">Drop images or files to attach</div>
+          <div class="chat-composer-chips hidden" id="chat-composer-chips"></div>
           <div class="chat-attachments hidden" id="chat-attachments"></div>
-          <div class="chat-input-row">
-            <button type="button" class="chat-attach-btn" id="chat-btn-attach" title="Attach image or code file">
-              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
-                <path d="M10.6 3.4 5.1 8.9a2 2 0 1 0 2.8 2.8l5.2-5.2a3.5 3.5 0 1 0-5-5L2.8 6.8a5 5 0 1 0 7.1 7.1l4.6-4.6a.75.75 0 0 0-1.1-1.1l-4.6 4.6a3.5 3.5 0 0 1-5-5L9.2 2.5a2 2 0 1 1 2.8 2.8L6.8 10.6a.5.5 0 0 1-.7-.7l5.5-5.5a.75.75 0 0 0-1-1z"/>
-              </svg>
-            </button>
-            <textarea
-              id="chat-input"
-              class="chat-input"
-              placeholder="Ask AI anything…"
-              rows="1"
-              spellcheck="false"
-            ></textarea>
-            <button type="button" class="chat-send-btn" id="chat-btn-send" title="Send message (Enter)">
-              <svg class="chat-send-icon" viewBox="0 0 16 16" width="15" height="15" fill="currentColor">
-                <path d="M1.724 1.053a.5.5 0 0 1 .54-.068l12 6a.5.5 0 0 1 0 .894l-12 6A.5.5 0 0 1 1.5 13.5V9.236l7.5-1.264L1.5 6.764V2.5a.5.5 0 0 1 .224-.447z"/>
-              </svg>
-              <svg class="chat-stop-icon" viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
-                <rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>
-              </svg>
-            </button>
+          <textarea
+            id="chat-input"
+            class="chat-input"
+            placeholder="Ask anything… (@ context, / commands)"
+            rows="1"
+            spellcheck="false"
+          ></textarea>
+          <div class="chat-composer-toolbar">
+            <div class="chat-composer-tools">
+              <button type="button" class="chat-tool-pill" id="chat-btn-context" title="Add context (@file, @folder, @active, @git)">
+                <span>@</span><span>Context</span>
+              </button>
+              <button type="button" class="chat-tool-pill" id="chat-btn-attach" title="Attach image or code file (supports paste &amp; drag-drop)">
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
+                  <path d="M10.6 3.4 5.1 8.9a2 2 0 1 0 2.8 2.8l5.2-5.2a3.5 3.5 0 1 0-5-5L2.8 6.8a5 5 0 1 0 7.1 7.1l4.6-4.6a.75.75 0 0 0-1.1-1.1l-4.6 4.6a3.5 3.5 0 0 1-5-5L9.2 2.5a2 2 0 1 1 2.8 2.8L6.8 10.6a.5.5 0 0 1-.7-.7l5.5-5.5a.75.75 0 0 0-1-1z"/>
+                </svg>
+                <span>Media</span>
+              </button>
+              <button type="button" class="chat-tool-pill" id="chat-btn-thinking" title="Cycle Thinking / Reasoning effort"></button>
+              <button type="button" class="chat-tool-pill" id="chat-btn-web" title="Toggle AI Web Search"></button>
+              <button type="button" class="chat-tool-pill" id="chat-btn-ratio" title="Cycle image frame / aspect ratio"></button>
+            </div>
+            <div class="chat-composer-submit">
+              <span class="chat-hint">Enter ↵</span>
+              <button type="button" class="chat-send-btn" id="chat-btn-send" title="Send message (Enter)">
+                <svg class="chat-send-icon" viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+                  <path d="M1.724 1.053a.5.5 0 0 1 .54-.068l12 6a.5.5 0 0 1 0 .894l-12 6A.5.5 0 0 1 1.5 13.5V9.236l7.5-1.264L1.5 6.764V2.5a.5.5 0 0 1 .224-.447z"/>
+                </svg>
+                <svg class="chat-stop-icon" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+                  <rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>
+                </svg>
+              </button>
+            </div>
           </div>
           <input type="file" id="chat-file-input" class="hidden" multiple accept="image/*,.txt,.md,.json,.js,.jsx,.ts,.tsx,.py,.java,.c,.cpp,.cs,.go,.rs,.php,.rb,.lua,.html,.css,.scss,.xml,.yaml,.yml,.toml,.ini,.sh,.bat,.cmd,.ps1,.sql" />
-          <span class="chat-hint">Enter to send · Shift+Enter for new line</span>
         </div>
       </div>
     `;
 
     this.messagesEl = this.container.querySelector('#chat-messages-list')!;
     this.processEl = this.container.querySelector('#chat-process-section')!;
+    this.composerEl = this.container.querySelector('#chat-composer')!;
+    this.contextChipsEl = this.container.querySelector('#chat-composer-chips')!;
+    this.contextPopoverEl = this.container.querySelector('#chat-context-popover')!;
+    this.dropOverlayEl = this.container.querySelector('#chat-drop-overlay')!;
+    this.thinkingBtn = this.container.querySelector('#chat-btn-thinking')! as HTMLButtonElement;
+    this.webSearchBtn = this.container.querySelector('#chat-btn-web')! as HTMLButtonElement;
+    this.ratioBtn = this.container.querySelector('#chat-btn-ratio')! as HTMLButtonElement;
     this.inputEl = this.container.querySelector('#chat-input')! as HTMLTextAreaElement;
     this.fileInputEl = this.container.querySelector('#chat-file-input')! as HTMLInputElement;
     this.attachmentsEl = this.container.querySelector('#chat-attachments')!;
@@ -281,6 +349,26 @@ export class ChatPanel {
       ?.addEventListener('click', () => void this.clearAllHistory());
     this.container.querySelector('#chat-btn-settings')?.addEventListener('click', () => this.onOpenSettings());
     this.container.querySelector('#chat-btn-attach')?.addEventListener('click', () => this.fileInputEl.click());
+    this.container.querySelector('#chat-btn-context')?.addEventListener('click', () => void this.openContextPopover(true));
+    this.thinkingBtn.addEventListener('click', () => {
+      const order: AiThinkingLevel[] = ['off', 'low', 'medium', 'high'];
+      const cur = this.getSettings().thinkingLevel ?? 'medium';
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      void this.onSettingsChange({ thinkingLevel: next });
+      this.updateComposerToggles();
+    });
+    this.webSearchBtn.addEventListener('click', () => {
+      const next = this.getSettings().aiSearchEnabled === false;
+      void this.onSettingsChange({ aiSearchEnabled: next });
+      this.updateComposerToggles();
+    });
+    this.ratioBtn.addEventListener('click', () => {
+      const ratios: AiImageAspectRatio[] = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9'];
+      const cur = this.getSettings().imageAspectRatio ?? '1:1';
+      const next = ratios[(ratios.indexOf(cur) + 1) % ratios.length];
+      void this.onSettingsChange({ imageAspectRatio: next });
+      this.updateComposerToggles();
+    });
     this.fileInputEl.addEventListener('change', () => void this.attachLocalFiles());
     this.modelSelect?.addEventListener('change', () => {
       const model = this.modelSelect?.value.trim();
@@ -292,6 +380,15 @@ export class ChatPanel {
           void this.onSettingsChange({ openRouterModel: model });
         } else if (settings.aiProvider === 'claude') {
           void this.onSettingsChange({ claudeModel: model });
+        } else if (isCompatibleAiProvider(settings.aiProvider)) {
+          const provider = settings.aiProvider;
+          const prev = settings.compatibleAiProviders?.[provider] ?? COMPATIBLE_AI_PROVIDER_DEFAULTS[provider];
+          void this.onSettingsChange({
+            compatibleAiProviders: {
+              ...settings.compatibleAiProviders,
+              [provider]: { ...prev, model },
+            },
+          });
         } else {
           void this.onSettingsChange({ geminiModel: model });
         }
@@ -300,15 +397,106 @@ export class ChatPanel {
     });
 
     this.inputEl.addEventListener('keydown', (e) => {
+      if (this.slashPopoverOpen) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (this.slashMatches.length > 0) {
+            this.slashActiveIdx = (this.slashActiveIdx + 1) % this.slashMatches.length;
+            this.renderSlashPopover();
+          }
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (this.slashMatches.length > 0) {
+            this.slashActiveIdx = (this.slashActiveIdx - 1 + this.slashMatches.length) % this.slashMatches.length;
+            this.renderSlashPopover();
+          }
+          return;
+        }
+        if ((e.key === 'Enter' || e.key === 'Tab') && this.slashMatches.length > 0) {
+          e.preventDefault();
+          this.selectSlashCommand(this.slashMatches[this.slashActiveIdx]);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          this.closeSlashPopover();
+          return;
+        }
+      }
+      if (this.contextPopoverOpen) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (this.contextMatches.length > 0) {
+            this.contextActiveIdx = (this.contextActiveIdx + 1) % this.contextMatches.length;
+            this.renderContextPopover();
+          }
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          if (this.contextMatches.length > 0) {
+            this.contextActiveIdx = (this.contextActiveIdx - 1 + this.contextMatches.length) % this.contextMatches.length;
+            this.renderContextPopover();
+          }
+          return;
+        }
+        if ((e.key === 'Enter' || e.key === 'Tab') && this.contextMatches.length > 0) {
+          e.preventDefault();
+          this.selectContextItem(this.contextMatches[this.contextActiveIdx]);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          this.closeContextPopover();
+          return;
+        }
+      }
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         if (!this.loading) void this.sendMessage();
       }
     });
 
-    this.inputEl.addEventListener('input', () => this.autoResizeInput());
+    this.inputEl.addEventListener('input', () => {
+      this.autoResizeInput();
+      this.handleComposerInputForSlash();
+      void this.handleComposerInputForContext();
+    });
+
+    this.inputEl.addEventListener('paste', (e) => {
+      const items = Array.from(e.clipboardData?.items ?? []);
+      const imageFiles = items
+        .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+        .map((item) => item.getAsFile())
+        .filter((f): f is File => f !== null);
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        void this.attachFiles(imageFiles);
+      }
+    });
+
+    this.composerEl.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      this.dropOverlayEl.classList.remove('hidden');
+    });
+    this.composerEl.addEventListener('dragleave', (e) => {
+      if (!this.composerEl.contains(e.relatedTarget as Node | null)) {
+        this.dropOverlayEl.classList.add('hidden');
+      }
+    });
+    this.composerEl.addEventListener('drop', (e) => {
+      e.preventDefault();
+      this.dropOverlayEl.classList.add('hidden');
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (files.length > 0) void this.attachFiles(files);
+    });
+
     bindReliableTextFocus(this.inputEl);
     this.subscribeToStream();
+    this.updateComposerToggles();
+    this.renderPendingContextChips();
     this.renderContextBar();
     this.renderProcessSection();
     this.renderPendingAttachments();
@@ -393,7 +581,24 @@ export class ChatPanel {
       );
     }
 
-    if (isClaude) {
+    if (isCompatibleAiProvider(settings.aiProvider)) {
+      const provider = settings.aiProvider;
+      const cfg = settings.compatibleAiProviders?.[provider] ?? COMPATIBLE_AI_PROVIDER_DEFAULTS[provider];
+      selected = cfg.model || COMPATIBLE_AI_PROVIDER_DEFAULTS[provider].model;
+      options =
+        provider === 'pollinations'
+          ? [
+              { value: 'openai', label: 'Pollinations OpenAI (GPT)' },
+              { value: 'openai-large', label: 'Pollinations OpenAI Large' },
+              { value: 'qwen-coder', label: 'Pollinations Qwen Coder' },
+              { value: 'deepseek', label: 'Pollinations DeepSeek' },
+              { value: 'mistral', label: 'Pollinations Mistral' },
+              { value: 'gemini', label: 'Pollinations Gemini' },
+            ]
+          : selected
+            ? [{ value: selected, label: selected }]
+            : [];
+    } else if (isClaude) {
       options = this.claudeModelsCache ?? [];
       selected = settings.claudeModel || 'claude-sonnet-4-20250514';
     } else if (isOpenRouter) {
@@ -472,7 +677,7 @@ export class ChatPanel {
   private autoResizeInput(): void {
     const el = this.inputEl;
     el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 120) + 'px';
+    el.style.height = Math.min(el.scrollHeight, 160) + 'px';
   }
 
   /**
@@ -504,9 +709,10 @@ export class ChatPanel {
     }
 
     this.disposers.push(
-      window.electronAPI.onAiChatDelta(({ requestId, text }) => {
+      window.electronAPI.onAiChatDelta(({ requestId, text, reasoning }) => {
         if (requestId !== this.activeRequestId) return;
-        this.pushDelta(text);
+        if (reasoning) this.pushReasoningDelta(reasoning);
+        if (text) this.pushDelta(text);
       }),
     );
     this.disposers.push(
@@ -544,8 +750,8 @@ export class ChatPanel {
   }
 
   private async sendMessage(): Promise<void> {
-    const text = this.inputEl.value.trim();
-    if ((!text && this.pendingAttachments.length === 0) || this.loading) return;
+    const rawText = this.inputEl.value.trim();
+    if ((!rawText && this.pendingAttachments.length === 0 && this.pendingContextItems.length === 0) || this.loading) return;
 
     if (this.hasUnsupportedImageAttachment()) {
       this.addMessage({
@@ -559,13 +765,32 @@ export class ChatPanel {
       return;
     }
 
-    const attachments = this.pendingAttachments;
-    this.addMessage({ role: 'user', text, attachments });
-    this.history.push({ role: 'user', text, attachments });
+    this.closeContextPopover();
+    this.closeSlashPopover();
+    const contextItems = [...this.pendingContextItems];
+    const resolvedContextAttachments = await this.resolveContextItems(contextItems);
+    const attachments = [...this.pendingAttachments, ...resolvedContextAttachments];
+
+    let promptForModel = rawText;
+    if (/^\/imagine\s+/i.test(rawText)) {
+      let imagePrompt = rawText.replace(/^\/imagine\s+/i, '').trim();
+      const ratioMatch = imagePrompt.match(/^--?(1:1|16:9|9:16|4:3|3:4|3:2|2:3|21:9)\s+(.+)$/i);
+      const ratio = ratioMatch ? ratioMatch[1] : (this.getSettings().imageAspectRatio ?? '1:1');
+      if (ratioMatch) imagePrompt = ratioMatch[2].trim();
+      promptForModel = `Use the generate_image tool with aspectRatio "${ratio}" to create an image matching this prompt: "${imagePrompt}". Briefly describe the generated image and its saved path.`;
+    } else if (/^\/search\s+/i.test(rawText)) {
+      const query = rawText.replace(/^\/search\s+/i, '').trim();
+      promptForModel = `Use the ai_search tool to search the web for: "${query}", and summarize the findings concisely.`;
+    }
+
+    this.addMessage({ role: 'user', text: rawText, attachments: this.pendingAttachments, contextItems });
+    this.history.push({ role: 'user', text: promptForModel, attachments, contextItems });
     this.pendingAttachments = [];
+    this.pendingContextItems = [];
     this.inputEl.value = '';
     this.inputEl.style.height = 'auto';
     this.renderPendingAttachments();
+    this.renderPendingContextChips();
     this.loading = true;
     this.processItems = [{ label: 'Planning request', type: 'thinking', status: 'running' }];
     this.renderProcessSection();
@@ -618,6 +843,9 @@ export class ChatPanel {
     }
 
     // Fold the outcome into the placeholder bubble rather than adding a new one.
+    if (result.reasoning) {
+      reply.reasoning = result.reasoning;
+    }
     if (result.error && !result.text) {
       reply.text = result.cancelled ? 'Stopped.' : result.error;
       reply.error = true;
@@ -625,12 +853,12 @@ export class ChatPanel {
     } else if (result.text) {
       reply.text = result.text;
       reply.actions = result.actions;
-      this.history.push({ role: 'model', text: result.text });
+      this.history.push({ role: 'model', text: result.text, reasoning: result.reasoning });
     } else if (result.actions?.length) {
       const summary = this.summarizeActions(result.actions);
       reply.text = summary;
       reply.actions = result.actions;
-      this.history.push({ role: 'model', text: summary });
+      this.history.push({ role: 'model', text: summary, reasoning: result.reasoning });
     } else {
       reply.text = result.cancelled ? 'Stopped.' : 'No response.';
       reply.error = !result.cancelled;
@@ -670,8 +898,10 @@ export class ChatPanel {
     this.conversationId = null;
     this.processItems = [];
     this.pendingAttachments = [];
+    this.pendingContextItems = [];
     this.renderProcessSection();
     this.renderPendingAttachments();
+    this.renderPendingContextChips();
     this.renderMessages();
   }
 
@@ -839,8 +1069,18 @@ export class ChatPanel {
     this.activeRequestId = requestId;
     this.streamPending = '';
     this.streamPainted = '';
+    this.streamReasoningPending = '';
+    this.streamReasoningPainted = '';
     this.streamEnded = false;
     this.streamingTextEl = null;
+    this.streamingReasoningEl = null;
+    this.streamingReasoningDetailsEl = null;
+  }
+
+  private pushReasoningDelta(reasoning: string): void {
+    if (this.streamingMessageId === null || !reasoning) return;
+    this.streamReasoningPending += reasoning;
+    this.schedulePaint();
   }
 
   /**
@@ -864,14 +1104,6 @@ export class ChatPanel {
     });
   }
 
-  /**
-   * Moves the current arrival batch into the DOM once per frame.
-   *
-   * The server already determines the cadence of streamed text. Replaying it
-   * in tiny character slices makes responses look delayed and needlessly
-   * re-renders markdown many times. A frame-sized batch gives smooth updates
-   * while retaining the live caret during the active response.
-   */
   private paintFrame(): void {
     if (this.streamingMessageId === null) return;
 
@@ -881,30 +1113,53 @@ export class ChatPanel {
       return;
     }
 
+    const follow = this.isScrolledToBottom();
+    let updatedDom = false;
+
+    if (this.streamReasoningPending.length > 0) {
+      const rBatch = this.streamReasoningPending;
+      this.streamReasoningPending = '';
+      this.streamReasoningPainted += rBatch;
+      message.reasoning = this.streamReasoningPainted;
+      this.ensureStreamElement();
+      if (this.streamingReasoningEl) {
+        this.streamingReasoningEl.innerHTML = this.renderMarkdown(this.streamReasoningPainted);
+        const metaEl = this.streamingReasoningDetailsEl?.querySelector('.chat-reasoning-meta');
+        if (metaEl) metaEl.textContent = `Thinking… (${this.streamReasoningPainted.length} chars)`;
+        updatedDom = true;
+      } else {
+        this.renderMessages();
+        updatedDom = true;
+      }
+    }
+
     if (this.streamPending.length > 0) {
       const batch = this.streamPending;
       this.streamPending = '';
       this.streamPainted += batch;
       message.text = this.streamPainted;
 
-      // Whether to follow the text has to be decided *before* the DOM grows.
-      const follow = this.isScrolledToBottom();
-
       this.ensureStreamElement();
       if (this.streamingTextEl) {
         this.streamingTextEl.innerHTML = this.renderMarkdown(this.streamPainted);
+        if (this.streamingReasoningDetailsEl) {
+          const metaEl = this.streamingReasoningDetailsEl.querySelector('.chat-reasoning-meta');
+          if (metaEl && this.streamReasoningPainted) {
+            metaEl.textContent = `Thought process · ${this.streamReasoningPainted.length} chars`;
+          }
+        }
+        updatedDom = true;
       } else {
         this.renderMessages();
-      }
-
-      // Only auto-scroll if the user was already at the bottom; otherwise
-      // reading back through the reply would be yanked down every frame.
-      if (follow && this.messagesEl) {
-        this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
+        updatedDom = true;
       }
     }
 
-    if (this.streamPending.length > 0) {
+    if (updatedDom && follow && this.messagesEl) {
+      this.messagesEl.scrollTop = this.messagesEl.scrollHeight;
+    }
+
+    if (this.streamPending.length > 0 || this.streamReasoningPending.length > 0) {
       this.schedulePaint();
       return;
     }
@@ -921,16 +1176,21 @@ export class ChatPanel {
    * time content is painted.
    */
   private ensureStreamElement(): void {
-    if (this.streamingTextEl?.isConnected) return;
     const bubbleEl = this.messagesEl?.querySelector(
       `[data-msg-id="${this.streamingMessageId}"]`,
     ) as HTMLElement | null;
     if (!bubbleEl) {
       this.streamingTextEl = null;
+      this.streamingReasoningEl = null;
+      this.streamingReasoningDetailsEl = null;
       return;
     }
-    bubbleEl.querySelector('.chat-thinking-wrap')?.remove();
+    if (this.streamPainted.length > 0) {
+      bubbleEl.querySelector('.chat-thinking-wrap')?.remove();
+    }
     this.streamingTextEl = bubbleEl.querySelector('.chat-stream-text') as HTMLElement | null;
+    this.streamingReasoningEl = bubbleEl.querySelector('.chat-reasoning-body') as HTMLElement | null;
+    this.streamingReasoningDetailsEl = bubbleEl.querySelector('.chat-reasoning-block') as HTMLDetailsElement | null;
   }
 
   /** Waits for the painter to flush the remaining buffer, then disarms. */
@@ -938,7 +1198,7 @@ export class ChatPanel {
     if (this.streamingMessageId === null) return Promise.resolve();
     this.streamEnded = true;
 
-    const drained = this.streamPending.length === 0
+    const drained = this.streamPending.length === 0 && this.streamReasoningPending.length === 0
       ? Promise.resolve()
       : new Promise<void>((resolve) => {
           this.streamDrained = resolve;
@@ -956,8 +1216,12 @@ export class ChatPanel {
       this.stopPainter();
       this.streamingMessageId = null;
       this.streamingTextEl = null;
+      this.streamingReasoningEl = null;
+      this.streamingReasoningDetailsEl = null;
       this.streamPending = '';
       this.streamPainted = '';
+      this.streamReasoningPending = '';
+      this.streamReasoningPainted = '';
       this.streamEnded = false;
       // Applying staged edits can open a review dialog next. Re-render now so
       // the streaming class and its caret disappear before that dialog waits.
@@ -979,16 +1243,23 @@ export class ChatPanel {
     this.streamingMessageId = null;
     this.activeRequestId = null;
     this.streamingTextEl = null;
+    this.streamingReasoningEl = null;
+    this.streamingReasoningDetailsEl = null;
     this.streamPending = '';
     this.streamPainted = '';
+    this.streamReasoningPending = '';
+    this.streamReasoningPainted = '';
     this.streamEnded = false;
   }
 
   private async attachLocalFiles(): Promise<void> {
     const files = Array.from(this.fileInputEl.files ?? []);
     this.fileInputEl.value = '';
-    if (files.length === 0) return;
+    await this.attachFiles(files);
+  }
 
+  private async attachFiles(files: File[]): Promise<void> {
+    if (files.length === 0) return;
     const loaded = await Promise.all(files.map((file) => this.readAttachment(file)));
     this.pendingAttachments.push(...loaded.filter((item): item is AiChatAttachment => item !== null));
     this.renderPendingAttachments();
@@ -996,7 +1267,7 @@ export class ChatPanel {
 
   private async readAttachment(file: File): Promise<AiChatAttachment | null> {
     const textLimit = 60000;
-    const imageLimitBytes = 8 * 1024 * 1024;
+    const imageLimitBytes = 15 * 1024 * 1024;
     const mimeType = file.type || guessMimeType(file.name);
 
     try {
@@ -1006,15 +1277,10 @@ export class ChatPanel {
             name: file.name,
             kind: 'text',
             mimeType: 'text/plain',
-            content: `Image "${file.name}" was skipped because it is larger than 8 MB.`,
+            content: `Image "${file.name}" was skipped because it is larger than 15 MB.`,
           };
         }
-        return {
-          name: file.name,
-          kind: 'image',
-          mimeType,
-          dataUrl: await readFileAsDataUrl(file),
-        };
+        return await processImageForAi(file, file.name);
       }
 
       const content = await file.text();
@@ -1062,12 +1328,15 @@ export class ChatPanel {
 
   private renderPendingAttachment(attachment: AiChatAttachment, index: number): string {
     if (attachment.kind === 'image' && attachment.dataUrl) {
+      const dims = attachment.width && attachment.height ? `${attachment.width}×${attachment.height}` : '';
+      const size = formatImageSize(attachment.sizeBytes);
+      const meta = [dims, size].filter(Boolean).join(' · ') || attachment.mimeType;
       return `
         <button type="button" class="chat-attachment-chip chat-attachment-image-chip" data-attachment-index="${index}" title="${this.escapeAttr(attachment.name)}">
           <img src="${this.escapeAttr(attachment.dataUrl)}" alt="${this.escapeAttr(attachment.name)}" loading="lazy" />
           <span>
             <strong>${this.escapeHtml(attachment.name)}</strong>
-            <small>${this.escapeHtml(attachment.mimeType)}</small>
+            <small>${this.escapeHtml(meta)}</small>
           </span>
           <b aria-hidden="true">×</b>
         </button>
@@ -1144,6 +1413,9 @@ export class ChatPanel {
     if (type === 'list_directory') return 'List';
     if (type === 'search_files') return 'Search';
     if (type === 'run_command') return 'Run';
+    if (type === 'ai_search') return 'Web';
+    if (type === 'fetch_url') return 'Fetch';
+    if (type === 'generate_image') return 'Image';
     return 'Think';
   }
 
@@ -1154,6 +1426,9 @@ export class ChatPanel {
     const lists = actions.filter((action) => action.type === 'list_directory').length;
     const searches = actions.filter((action) => action.type === 'search_files').length;
     const runs = actions.filter((action) => action.type === 'run_command').length;
+    const webSearches = actions.filter((action) => action.type === 'ai_search').length;
+    const fetches = actions.filter((action) => action.type === 'fetch_url').length;
+    const images = actions.filter((action) => action.type === 'generate_image').length;
     const parts = [
       writes ? `${writes} file ${writes === 1 ? 'change' : 'changes'}` : '',
       deletes ? `${deletes} file ${deletes === 1 ? 'deletion' : 'deletions'}` : '',
@@ -1161,6 +1436,9 @@ export class ChatPanel {
       lists ? `${lists} directory ${lists === 1 ? 'listing' : 'listings'}` : '',
       searches ? `${searches} ${searches === 1 ? 'search' : 'searches'}` : '',
       runs ? `${runs} command ${runs === 1 ? 'run' : 'runs'}` : '',
+      webSearches ? `${webSearches} web ${webSearches === 1 ? 'search' : 'searches'}` : '',
+      fetches ? `${fetches} URL ${fetches === 1 ? 'fetch' : 'fetches'}` : '',
+      images ? `${images} generated ${images === 1 ? 'image' : 'images'}` : '',
     ].filter(Boolean);
     return `Done. Process summary: ${parts.join(', ') || 'completed the requested workflow'}.`;
   }
@@ -1206,15 +1484,37 @@ export class ChatPanel {
     let html = '';
     for (const msg of this.messages) {
       if (msg.role === 'user') {
+        const ctxPills = msg.contextItems?.length
+          ? `<div class="chat-msg-context-chips">${msg.contextItems
+              .map((c) => `<span class="chat-msg-context-chip">@${this.escapeHtml(c.label)}</span>`)
+              .join('')}</div>`
+          : '';
         html += `
           <div class="chat-bubble chat-bubble-user">
-            <div class="chat-bubble-content">${this.escapeHtml(msg.text || '(attachment)')}${this.renderAttachmentSummary(msg.attachments)}</div>
+            <div class="chat-bubble-content">${ctxPills}${this.escapeHtml(msg.text || '(attachment)')}${this.renderAttachmentSummary(msg.attachments)}</div>
           </div>
         `;
       } else {
         const errorCls = msg.error ? ' chat-bubble-error' : '';
         const streamingCls = msg.id === this.streamingMessageId ? ' chat-bubble-streaming' : '';
         const isStreaming = msg.id === this.streamingMessageId;
+
+        const hasReasoning = Boolean(msg.reasoning?.trim());
+        const reasoningOpenAttr = isStreaming && msg.text === '' ? ' open' : '';
+        const reasoningMeta = isStreaming && msg.text === ''
+          ? `Thinking… (${msg.reasoning?.length ?? 0} chars)`
+          : `Thought process · ${msg.reasoning?.length ?? 0} chars`;
+        const reasoningHtml = hasReasoning || isStreaming
+          ? `
+            <details class="chat-reasoning-block${hasReasoning ? '' : ' hidden'}"${reasoningOpenAttr}>
+              <summary class="chat-reasoning-summary">
+                <span class="chat-reasoning-icon">✦</span>
+                <span class="chat-reasoning-meta">${reasoningMeta}</span>
+              </summary>
+              <div class="chat-reasoning-body">${msg.reasoning ? this.renderMarkdown(msg.reasoning) : ''}</div>
+            </details>
+          `
+          : '';
 
         // Streaming bubble uses a special inner structure:
         //   - While streaming: shows "Thinking…" dots + .chat-stream-text with caret
@@ -1223,20 +1523,22 @@ export class ChatPanel {
         if (isStreaming && msg.text === '') {
           // Still in "Thinking…" phase — no tokens yet
           contentHtml = `
+            ${reasoningHtml}
+            ${hasReasoning ? '' : `
             <div class="chat-thinking-wrap">
               <span class="chat-thinking-label">AI is responding</span>
               <div class="chat-thinking-dots">
                 <span></span><span></span><span></span>
               </div>
-            </div>
+            </div>`}
             <span class="chat-stream-text"></span>
           `;
         } else if (isStreaming) {
           // Tokens arriving — render streamed markdown with caret span
-          contentHtml = `<span class="chat-stream-text">${this.renderMarkdown(msg.text)}</span>`;
+          contentHtml = `${reasoningHtml}<span class="chat-stream-text">${this.renderMarkdown(msg.text)}</span>`;
         } else {
           // Fully rendered (no streaming)
-          contentHtml = this.renderMarkdown(msg.text);
+          contentHtml = `${reasoningHtml}${this.renderMarkdown(msg.text)}`;
         }
 
         html += `
@@ -1320,6 +1622,37 @@ export class ChatPanel {
           <span class="chat-action-file">${this.escapeHtml(fileName)}</span>
           ${delta.added ? `<span class="chat-action-added">+${delta.added}</span>` : ''}
           ${delta.removed ? `<span class="chat-action-removed">-${delta.removed}</span>` : ''}
+        </div>
+      `;
+    }
+    if (action.type === 'ai_search') {
+      return `
+        <div class="chat-action-log chat-action-log-file" title="${this.escapeAttr(action.label)}">
+          <span class="chat-action-verb">Web Search</span>
+          <span class="chat-action-file">${this.escapeHtml(action.label.replace(/^Search:\s*/i, ''))}</span>
+        </div>
+      `;
+    }
+    if (action.type === 'fetch_url') {
+      return `
+        <div class="chat-action-log chat-action-log-file" title="${this.escapeAttr(action.label)}">
+          <span class="chat-action-verb">Fetched</span>
+          <span class="chat-action-file">${this.escapeHtml(action.label.replace(/^Fetch:\s*/i, ''))}</span>
+        </div>
+      `;
+    }
+    if (action.type === 'generate_image') {
+      const imgHtml = action.imageDataUrl
+        ? `<img class="chat-generated-img" src="${this.escapeAttr(action.imageDataUrl)}" alt="${this.escapeAttr(action.imagePrompt ?? 'Generated image')}" loading="lazy" />`
+        : '';
+      return `
+        <div class="chat-action-log chat-generated-image-card" title="${this.escapeAttr(action.imagePath ?? action.label)}">
+          <div class="chat-generated-image-head">
+            <span class="chat-action-verb">Generated Image</span>
+            <span class="chat-action-file">${this.escapeHtml(action.imagePath ? (action.imagePath.split(/[\\/]/).pop() ?? action.imagePath) : '')}</span>
+          </div>
+          ${imgHtml}
+          ${action.imagePrompt ? `<div class="chat-generated-image-prompt">${this.escapeHtml(action.imagePrompt)}</div>` : ''}
         </div>
       `;
     }
@@ -1507,6 +1840,18 @@ export class ChatPanel {
     // Escape HTML in non-list, non-heading portions is tricky after
     // we've already inserted HTML tags. We escape before block parsing
     // for plain lines, so just apply inline patterns now.
+    result = result.replace(/!\[([^\]\n]*)\](?:<br>|\s)*\((https?:\/\/[^\s)<]+|data:image\/[^\s)<]+)\)/g, (_m, alt: string, url: string) => {
+      const safeAlt = alt.trim() || 'Generated image';
+      return `<div class="chat-md-image"><img class="chat-generated-img" src="${url}" alt="${safeAlt}" loading="lazy" /></div>`;
+    });
+    // Markdown links [label](https://...)
+    result = result.replace(/\[([^\]\n]+)\](?:<br>|\s)*\((https?:\/\/[^\s)<]+)\)/g, (_m, label: string, url: string) => {
+      return `<a class="chat-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    });
+    // Bare URLs not already inside an HTML attribute (href="..." / src="...")
+    result = result.replace(/(^|[\s(>])(https?:\/\/[^\s<)"']+)/g, (_m, prefix: string, url: string) => {
+      return `${prefix}<a class="chat-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`;
+    });
     result = result.replace(/~~(.+?)~~/g, '<del>$1</del>');
     result = result.replace(/`([^`\n]+)`/g, '<code class="chat-inline-code">$1</code>');
     result = result.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
@@ -1521,15 +1866,349 @@ export class ChatPanel {
 
     return result;
   }
-}
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
+  // ════════════════════════════════════════════════════════════════
+  //  Composer toggles, Context (@mentions) & Resolution
+  // ════════════════════════════════════════════════════════════════
+
+  private updateComposerToggles(): void {
+    const settings = this.getSettings();
+    const level = settings.thinkingLevel ?? 'medium';
+    const levelLabels: Record<AiThinkingLevel, string> = {
+      off: 'Off',
+      low: 'Low',
+      medium: 'Med',
+      high: 'High',
+    };
+    if (this.thinkingBtn) {
+      this.thinkingBtn.textContent = `Think: ${levelLabels[level]}`;
+      this.thinkingBtn.classList.toggle('is-active', level !== 'off');
+    }
+    if (this.webSearchBtn) {
+      const webOn = settings.aiSearchEnabled !== false;
+      this.webSearchBtn.textContent = webOn ? 'Web: On' : 'Web: Off';
+      this.webSearchBtn.classList.toggle('is-active', webOn);
+    }
+    if (this.ratioBtn) {
+      const ratio = settings.imageAspectRatio ?? '1:1';
+      this.ratioBtn.textContent = `Frame: ${ratio}`;
+      this.ratioBtn.classList.toggle('is-active', ratio !== '1:1');
+    }
+  }
+
+  private async getWorkspaceIndex(): Promise<{ files: string[]; folders: string[] }> {
+    const workspace = this.getWorkspacePath();
+    if (!workspace) return { files: [], folders: [] };
+    const now = Date.now();
+    if (
+      this.workspaceIndexCache &&
+      this.workspaceIndexCache.workspace === workspace &&
+      now - this.workspaceIndexCache.fetchedAt < 15_000
+    ) {
+      return { files: this.workspaceIndexCache.files, folders: this.workspaceIndexCache.folders };
+    }
+    if (typeof window.electronAPI.listWorkspaceFiles !== 'function') {
+      return { files: [], folders: [] };
+    }
+    try {
+      const idx = await window.electronAPI.listWorkspaceFiles(workspace);
+      this.workspaceIndexCache = { workspace, files: idx.files, folders: idx.folders, fetchedAt: now };
+      return idx;
+    } catch {
+      return { files: [], folders: [] };
+    }
+  }
+
+  private handleComposerInputForSlash(): void {
+    const val = this.inputEl.value;
+    const match = val.match(/^\/([^\s]*)$/);
+    if (!match) {
+      if (this.slashPopoverOpen) this.closeSlashPopover();
+      return;
+    }
+    const q = (match[1] ?? '').toLowerCase();
+    this.slashMatches = SLASH_COMMANDS.filter(
+      (item) => item.command.slice(1).includes(q) || item.description.toLowerCase().includes(q),
+    );
+    this.slashActiveIdx = 0;
+    this.slashPopoverOpen = this.slashMatches.length > 0;
+    if (this.slashPopoverOpen) {
+      this.closeContextPopover();
+      this.renderSlashPopover();
+    } else {
+      this.closeSlashPopover();
+    }
+  }
+
+  private renderSlashPopover(): void {
+    if (!this.contextPopoverEl) return;
+    if (!this.slashPopoverOpen || this.slashMatches.length === 0) {
+      this.contextPopoverEl.classList.add('hidden');
+      this.contextPopoverEl.innerHTML = '';
+      return;
+    }
+    this.contextPopoverEl.classList.remove('hidden');
+    this.contextPopoverEl.innerHTML = this.slashMatches
+      .map(
+        (item, idx) => `
+          <button type="button" class="chat-context-option${idx === this.slashActiveIdx ? ' is-active' : ''}" data-slash-idx="${idx}">
+            <span class="chat-context-badge">CMD</span>
+            <span class="chat-context-label"><strong>${this.escapeHtml(item.command)}</strong> — ${this.escapeHtml(item.description)}</span>
+          </button>
+        `,
+      )
+      .join('');
+
+    this.contextPopoverEl.querySelectorAll('.chat-context-option').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number((btn as HTMLElement).dataset.slashIdx);
+        const picked = this.slashMatches[idx];
+        if (picked) this.selectSlashCommand(picked);
+      });
+    });
+  }
+
+  private selectSlashCommand(item: SlashCommandItem): void {
+    this.closeSlashPopover();
+    if (item.insertText) {
+      this.inputEl.value = item.insertText;
+      this.inputEl.focus();
+      this.autoResizeInput();
+      return;
+    }
+    this.inputEl.value = '';
+    this.autoResizeInput();
+    if (item.action === 'context') {
+      void this.openContextPopover(false);
+    } else if (item.action === 'think') {
+      this.thinkingBtn.click();
+    } else if (item.action === 'clear') {
+      this.clearChat();
+    } else if (item.action === 'new') {
+      void this.startNewConversation();
+    }
+  }
+
+  private closeSlashPopover(): void {
+    this.slashPopoverOpen = false;
+    this.slashMatches = [];
+    if (!this.contextPopoverOpen && this.contextPopoverEl) {
+      this.contextPopoverEl.classList.add('hidden');
+      this.contextPopoverEl.innerHTML = '';
+    }
+  }
+
+  private async handleComposerInputForContext(): Promise<void> {
+    const pos = this.inputEl.selectionStart ?? this.inputEl.value.length;
+    const before = this.inputEl.value.slice(0, pos);
+    const match = before.match(/(?:^|\s)@([^\s@]*)$/);
+    if (!match) {
+      if (this.contextPopoverOpen && this.contextTriggerStart !== -1) {
+        this.closeContextPopover();
+      }
+      return;
+    }
+    this.contextTriggerStart = before.lastIndexOf('@');
+    await this.populateAndShowContextPopover(match[1] ?? '');
+  }
+
+  private async openContextPopover(fromButton = false): Promise<void> {
+    if (this.contextPopoverOpen && fromButton) {
+      this.closeContextPopover();
+      return;
+    }
+    this.contextTriggerStart = -1;
+    await this.populateAndShowContextPopover('');
+  }
+
+  private async populateAndShowContextPopover(query: string): Promise<void> {
+    const q = query.trim().toLowerCase();
+    const candidates: AiContextItem[] = [];
+
+    const editorCtx = this.getEditorContext();
+    if (editorCtx.activeFilePath) {
+      const name = editorCtx.activeFilePath.split(/[\\/]/).pop() ?? editorCtx.activeFilePath;
+      candidates.push({
+        id: 'active:editor',
+        kind: 'active',
+        label: `Active: ${name}${editorCtx.selectedText ? ' (selection)' : ''}`,
+        path: editorCtx.activeFilePath,
+      });
+    }
+    if (this.getWorkspacePath()) {
+      candidates.push({
+        id: 'git:diff',
+        kind: 'git',
+        label: 'Git Changes (diff & status)',
+      });
+    }
+
+    const { files, folders } = await this.getWorkspaceIndex();
+    for (const folder of folders) {
+      if (!q || folder.toLowerCase().includes(q)) {
+        candidates.push({ id: `folder:${folder}`, kind: 'folder', label: folder, path: folder });
+      }
+    }
+    for (const file of files) {
+      if (!q || file.toLowerCase().includes(q)) {
+        candidates.push({ id: `file:${file}`, kind: 'file', label: file, path: file });
+      }
+    }
+
+    this.contextMatches = candidates
+      .filter((c) => !q || c.label.toLowerCase().includes(q))
+      .slice(0, 14);
+    this.contextActiveIdx = 0;
+    this.contextPopoverOpen = true;
+    this.renderContextPopover();
+  }
+
+  private renderContextPopover(): void {
+    if (!this.contextPopoverEl) return;
+    if (!this.contextPopoverOpen || this.contextMatches.length === 0) {
+      this.contextPopoverEl.classList.add('hidden');
+      this.contextPopoverEl.innerHTML = '';
+      return;
+    }
+    this.contextPopoverEl.classList.remove('hidden');
+    const kindBadge = (k: AiContextItem['kind']) =>
+      k === 'active' ? 'ACTIVE' : k === 'git' ? 'GIT' : k === 'folder' ? 'DIR' : 'FILE';
+
+    this.contextPopoverEl.innerHTML = this.contextMatches
+      .map(
+        (item, idx) => `
+          <button type="button" class="chat-context-option${idx === this.contextActiveIdx ? ' is-active' : ''}" data-ctx-idx="${idx}">
+            <span class="chat-context-badge">${kindBadge(item.kind)}</span>
+            <span class="chat-context-label">${this.escapeHtml(item.label)}</span>
+          </button>
+        `,
+      )
+      .join('');
+
+    this.contextPopoverEl.querySelectorAll('.chat-context-option').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number((btn as HTMLElement).dataset.ctxIdx);
+        const picked = this.contextMatches[idx];
+        if (picked) this.selectContextItem(picked);
+      });
+    });
+  }
+
+  private selectContextItem(item: AiContextItem): void {
+    if (!this.pendingContextItems.some((existing) => existing.id === item.id)) {
+      this.pendingContextItems.push(item);
+      this.renderPendingContextChips();
+    }
+
+    if (this.contextTriggerStart !== -1) {
+      const pos = this.inputEl.selectionStart ?? this.inputEl.value.length;
+      const before = this.inputEl.value.slice(0, this.contextTriggerStart);
+      const after = this.inputEl.value.slice(pos);
+      this.inputEl.value = before + after.replace(/^\s*/, '');
+      this.inputEl.selectionStart = this.inputEl.selectionEnd = before.length;
+      this.autoResizeInput();
+    }
+
+    this.closeContextPopover();
+    this.inputEl.focus();
+  }
+
+  private closeContextPopover(): void {
+    this.contextPopoverOpen = false;
+    this.contextTriggerStart = -1;
+    this.contextMatches = [];
+    if (this.contextPopoverEl) {
+      this.contextPopoverEl.classList.add('hidden');
+      this.contextPopoverEl.innerHTML = '';
+    }
+  }
+
+  private renderPendingContextChips(): void {
+    if (!this.contextChipsEl) return;
+    this.contextChipsEl.classList.toggle('hidden', this.pendingContextItems.length === 0);
+    this.contextChipsEl.innerHTML = this.pendingContextItems
+      .map(
+        (item, index) => `
+          <button type="button" class="chat-context-chip" data-context-index="${index}" title="${this.escapeAttr(item.path ?? item.label)}">
+            <span class="chat-context-chip-kind">@</span>
+            <span class="chat-context-chip-label">${this.escapeHtml(item.label)}</span>
+            <b aria-hidden="true">×</b>
+          </button>
+        `,
+      )
+      .join('');
+
+    this.contextChipsEl.querySelectorAll('.chat-context-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const idx = Number((chip as HTMLElement).dataset.contextIndex);
+        if (!Number.isNaN(idx)) {
+          this.pendingContextItems.splice(idx, 1);
+          this.renderPendingContextChips();
+        }
+      });
+    });
+  }
+
+  private async resolveContextItems(items: AiContextItem[]): Promise<AiChatAttachment[]> {
+    if (items.length === 0) return [];
+    const workspace = this.getWorkspacePath();
+    const resolved: AiChatAttachment[] = [];
+    const MAX_CTX_CHARS = 24_000;
+
+    for (const item of items) {
+      try {
+        if (item.kind === 'active') {
+          const ctx = this.getEditorContext();
+          if (ctx.activeFilePath) {
+            const snippet = ctx.selectedText || ctx.content || '';
+            resolved.push({
+              name: `@active:${ctx.activeFilePath}`,
+              kind: 'text',
+              mimeType: 'text/plain',
+              content: snippet.slice(0, MAX_CTX_CHARS),
+              truncated: snippet.length > MAX_CTX_CHARS,
+            });
+          }
+        } else if (item.kind === 'git' && workspace) {
+          const diff = await window.electronAPI.gitDiff(workspace);
+          const text = diff.trim() || '(No uncommitted git diff)';
+          resolved.push({
+            name: '@git:diff',
+            kind: 'text',
+            mimeType: 'text/x-diff',
+            content: text.slice(0, MAX_CTX_CHARS),
+            truncated: text.length > MAX_CTX_CHARS,
+          });
+        } else if (item.kind === 'file' && item.path && workspace) {
+          const sep = workspace.includes('\\') ? '\\' : '/';
+          const fullPath = `${workspace.replace(/[\\/]+$/, '')}${sep}${item.path}`;
+          const content = await window.electronAPI.readFile(fullPath);
+          resolved.push({
+            name: `@file:${item.path}`,
+            kind: 'text',
+            mimeType: guessMimeType(item.path),
+            content: content.slice(0, MAX_CTX_CHARS),
+            truncated: content.length > MAX_CTX_CHARS,
+          });
+        } else if (item.kind === 'folder' && item.path && workspace) {
+          const sep = workspace.includes('\\') ? '\\' : '/';
+          const fullPath = `${workspace.replace(/[\\/]+$/, '')}${sep}${item.path}`;
+          const entries = await window.electronAPI.readDir(fullPath);
+          const listing = entries.map((e) => `${e.isDirectory ? '[dir]' : '[file]'} ${e.name}`).join('\n');
+          resolved.push({
+            name: `@folder:${item.path}`,
+            kind: 'text',
+            mimeType: 'text/plain',
+            content: listing.slice(0, MAX_CTX_CHARS),
+            truncated: listing.length > MAX_CTX_CHARS,
+          });
+        }
+      } catch {
+        // Skip unreadable context item without blocking the message.
+      }
+    }
+    return resolved;
+  }
 }
 
 function guessMimeType(name: string): string {

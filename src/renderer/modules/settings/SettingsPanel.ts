@@ -29,6 +29,7 @@ const COMPATIBLE_AI_PROVIDER_KEY_URLS: Partial<Record<CompatibleAiProvider, stri
   deepseek: 'https://platform.deepseek.com/api_keys',
   groq: 'https://console.groq.com/keys',
   nvidia: 'https://build.nvidia.com/',
+  pollinations: 'https://enter.pollinations.ai',
 };
 
 const THEME_OPTIONS: { value: AppTheme; label: string }[] = [
@@ -294,8 +295,9 @@ export class SettingsPanel {
           <option value="openai"      ${s.aiProvider === 'openai'      ? 'selected' : ''}>OpenAI</option>
           <option value="deepseek"    ${s.aiProvider === 'deepseek'    ? 'selected' : ''}>DeepSeek</option>
           <option value="groq"        ${s.aiProvider === 'groq'        ? 'selected' : ''}>Groq</option>
-          <option value="nvidia"      ${s.aiProvider === 'nvidia'      ? 'selected' : ''}>NVIDIA NIM</option>
-          <option value="custom"      ${s.aiProvider === 'custom'      ? 'selected' : ''}>Custom OpenAI-compatible</option>
+          <option value="nvidia"       ${s.aiProvider === 'nvidia'       ? 'selected' : ''}>NVIDIA NIM</option>
+          <option value="pollinations" ${s.aiProvider === 'pollinations' ? 'selected' : ''}>Pollinations AI (Free Text &amp; Image)</option>
+          <option value="custom"       ${s.aiProvider === 'custom'       ? 'selected' : ''}>Custom OpenAI-compatible</option>
           <option value="local"       ${s.aiProvider === 'local'       ? 'selected' : ''}>Local (Ollama / LM Studio)</option>
         </select>
       `)}
@@ -337,30 +339,38 @@ export class SettingsPanel {
         `, 'Any OpenAI-compatible server. Ollama: <code>http://localhost:11434/v1</code> · LM Studio: <code>http://localhost:1234/v1</code> · llama.cpp: <code>http://localhost:8080/v1</code>. Runs offline; code never leaves this machine.')}
         ${this.row('Local Model', `
           <div class="stab-input-row">
-            <input type="text" id="set-localAiModel" class="stab-input-wide" list="set-localModelList" placeholder="(auto: prefers a coder model)" value="${this.escapeAttr(s.localAiModel || '')}" autocomplete="off" />
+            <div class="stab-model-picker">
+              <input type="text" id="set-localAiModel" class="stab-input-wide" placeholder="(auto: prefers a coder model)" value="${this.escapeAttr(s.localAiModel || '')}" autocomplete="off" />
+              <button type="button" class="stab-model-toggle" id="btn-toggle-local-models" title="Browse models">▾</button>
+              <div class="stab-model-dropdown" id="set-localModelDropdown" hidden></div>
+            </div>
             <button type="button" class="stab-btn" id="btn-detect-local-models">Detect</button>
           </div>
-          <datalist id="set-localModelList">${this.renderLocalModelDatalist()}</datalist>
         `, '<span id="local-ai-status">Click Detect to list the models installed on the server.</span> Pick a model that supports tool calling to let the agent edit files; other models still work as plain chat. Small models (1–4B, quantized) suit 8 GB RAM machines.')}
       ` : ''}
       ${compatibleProvider && compatibleSettings ? `
         ${this.row(`${COMPATIBLE_AI_PROVIDER_LABELS[compatibleProvider]} API Key`, `
           <div class="stab-input-row">
-            <input type="password" id="set-compatibleApiKey" placeholder="API key" value="${this.escapeAttr(compatibleSettings.apiKey)}" autocomplete="off" />
+            <input type="password" id="set-compatibleApiKey" placeholder="${compatibleProvider === 'pollinations' ? 'Optional (free without key)' : 'API key'}" value="${this.escapeAttr(compatibleSettings.apiKey)}" autocomplete="off" />
             <button type="button" class="stab-btn" id="btn-toggle-compatible-key">Show</button>
           </div>
-        `, compatibleKeyUrl
-          ? `Create an API key at <a href="${compatibleKeyUrl}" target="_blank" rel="noopener">${COMPATIBLE_AI_PROVIDER_LABELS[compatibleProvider]} developer portal</a>. Your key is stored in NexCode settings on this device.`
-          : 'Enter the API key issued by your compatible service. Your key is stored in NexCode settings on this device.')}
+        `, compatibleProvider === 'pollinations'
+          ? `Optional — Pollinations AI works free without a key. You can optionally add a token from <a href="${compatibleKeyUrl}" target="_blank" rel="noopener">enter.pollinations.ai</a> for higher limits.`
+          : compatibleKeyUrl
+            ? `Create an API key at <a href="${compatibleKeyUrl}" target="_blank" rel="noopener">${COMPATIBLE_AI_PROVIDER_LABELS[compatibleProvider]} developer portal</a>. Your key is stored in NexCode settings on this device.`
+            : 'Enter the API key issued by your compatible service. Your key is stored in NexCode settings on this device.')}
         ${this.row('API Base URL', `
           <input type="text" id="set-compatibleBaseUrl" class="stab-input-wide" value="${this.escapeAttr(compatibleSettings.baseUrl)}" autocomplete="off" />
         `, 'OpenAI-compatible chat completions endpoint. You can change this for proxies or self-hosted gateways.')}
         ${this.row('Model', `
           <div class="stab-input-row">
-            <input type="text" id="set-compatibleModel" class="stab-input-wide" list="set-compatibleModelList" placeholder="Model ID" value="${this.escapeAttr(compatibleSettings.model)}" autocomplete="off" />
+            <div class="stab-model-picker">
+              <input type="text" id="set-compatibleModel" class="stab-input-wide" placeholder="Model ID" value="${this.escapeAttr(compatibleSettings.model)}" autocomplete="off" />
+              <button type="button" class="stab-model-toggle" id="btn-toggle-compatible-models" title="Browse models">▾</button>
+              <div class="stab-model-dropdown" id="set-compatibleModelDropdown" hidden></div>
+            </div>
             <button type="button" class="stab-btn" id="btn-detect-compatible-models">Detect</button>
           </div>
-          <datalist id="set-compatibleModelList">${this.renderCompatibleModelDatalist()}</datalist>
           <span id="compatible-ai-status">${this.compatibleModelsCache.length ? `Found ${this.compatibleModelsCache.length} models.` : 'Enter a model ID or click Detect to load available models.'}</span>
         `, 'Tool support depends on the selected model and provider.')}
       ` : ''}
@@ -372,6 +382,55 @@ export class SettingsPanel {
           <option value="auto" ${s.commandApproval === 'auto' ? 'selected' : ''}>Full access (Run commands automatically)</option>
         </select>
       `, 'Whether the AI agent asks for confirmation before executing shell commands.')}
+      <div class="stab-divider"></div>
+      <h3 class="stab-subsection-title">Thinking &amp; Reasoning</h3>
+      ${this.row('Reasoning Effort', `
+        <select id="set-thinkingLevel" class="stab-select-wide">
+          <option value="off"    ${s.thinkingLevel === 'off' ? 'selected' : ''}>Off (Fastest, no reasoning block)</option>
+          <option value="low"    ${s.thinkingLevel === 'low' ? 'selected' : ''}>Low (Light reasoning)</option>
+          <option value="medium" ${(s.thinkingLevel ?? 'medium') === 'medium' ? 'selected' : ''}>Medium (Balanced, default)</option>
+          <option value="high"   ${s.thinkingLevel === 'high' ? 'selected' : ''}>High (Deep reasoning)</option>
+        </select>
+      `, 'Controls extended thinking / reasoning effort for supported Gemini, Claude, OpenRouter, and reasoning models.')}
+      <div class="stab-divider"></div>
+      <h3 class="stab-subsection-title">Image Generation</h3>
+      ${this.row('Image Provider', `
+        <select id="set-imageProvider" class="stab-select-wide">
+          <option value="auto"         ${(s.imageProvider ?? 'auto') === 'auto' ? 'selected' : ''}>Auto (Active / Keyed Provider → Pollinations fallback)</option>
+          <option value="pollinations" ${s.imageProvider === 'pollinations' ? 'selected' : ''}>Pollinations AI (Free, no key required)</option>
+          <option value="gemini"       ${s.imageProvider === 'gemini' ? 'selected' : ''}>Google Gemini (Nano Banana)</option>
+          <option value="openai"       ${s.imageProvider === 'openai' ? 'selected' : ''}>OpenAI (gpt-image-1)</option>
+          <option value="openrouter"   ${s.imageProvider === 'openrouter' ? 'selected' : ''}>OpenRouter</option>
+        </select>
+      `, 'Provider used by the AI Agent generate_image tool and /imagine command.')}
+      ${this.row('Default Image Frame', `
+        <select id="set-imageAspectRatio" class="stab-select-wide">
+          <option value="1:1"  ${(s.imageAspectRatio ?? '1:1') === '1:1' ? 'selected' : ''}>1:1 (Square)</option>
+          <option value="16:9" ${s.imageAspectRatio === '16:9' ? 'selected' : ''}>16:9 (Widescreen Landscape)</option>
+          <option value="9:16" ${s.imageAspectRatio === '9:16' ? 'selected' : ''}>9:16 (Vertical / Portrait)</option>
+          <option value="4:3"  ${s.imageAspectRatio === '4:3' ? 'selected' : ''}>4:3 (Standard Landscape)</option>
+          <option value="3:4"  ${s.imageAspectRatio === '3:4' ? 'selected' : ''}>3:4 (Standard Portrait)</option>
+          <option value="3:2"  ${s.imageAspectRatio === '3:2' ? 'selected' : ''}>3:2 (Photo Landscape)</option>
+          <option value="2:3"  ${s.imageAspectRatio === '2:3' ? 'selected' : ''}>2:3 (Photo Portrait)</option>
+          <option value="21:9" ${s.imageAspectRatio === '21:9' ? 'selected' : ''}>21:9 (Ultrawide Cinema)</option>
+        </select>
+      `, 'Default aspect ratio / frame used when generating images (can also be cycled from the Chat composer).')}
+      <div class="stab-divider"></div>
+      <h3 class="stab-subsection-title">AI Search</h3>
+      ${this.toggle('Enable AI Search', 'set-aiSearchEnabled', s.aiSearchEnabled ?? true, 'Allow the AI agent to search the web and fetch documentation URLs.')}
+      ${this.row('Search Provider', `
+        <select id="set-aiSearchProvider" class="stab-select-wide">
+          <option value="duckduckgo" ${(s.aiSearchProvider ?? 'duckduckgo') === 'duckduckgo' ? 'selected' : ''}>DuckDuckGo (Free, no key)</option>
+          <option value="tavily"     ${s.aiSearchProvider === 'tavily' ? 'selected' : ''}>Tavily AI Search</option>
+          <option value="serper"     ${s.aiSearchProvider === 'serper' ? 'selected' : ''}>Google Serper</option>
+        </select>
+      `, 'Provider used by the AI agent when searching the web.')}
+      ${this.row('Search API Key', `
+        <div class="stab-input-row">
+          <input type="password" id="set-aiSearchApiKey" placeholder="Optional (required for Tavily / Serper)" value="${this.escapeAttr(s.aiSearchApiKey || '')}" autocomplete="off" />
+          <button type="button" class="stab-btn" id="btn-toggle-ai-search-key">Show</button>
+        </div>
+      `, 'Not needed for DuckDuckGo. Required if you select Tavily AI Search or Google Serper.')}
       <div class="stab-divider"></div>
       <h3 class="stab-subsection-title">MCP Servers (Local AI)</h3>
       ${this.row('MCP Configuration', `
@@ -524,6 +583,13 @@ export class SettingsPanel {
     });
     const localModel = this.container.querySelector<HTMLInputElement>('#set-localAiModel');
     localModel?.addEventListener('change', () => this.patch({ localAiModel: localModel.value.trim() }));
+    this.bindSearchableModelPicker(
+      'set-localAiModel',
+      'btn-toggle-local-models',
+      'set-localModelDropdown',
+      () => this.localModelsCache,
+      (val) => this.patch({ localAiModel: val }),
+    );
     this.container.querySelector('#btn-detect-local-models')?.addEventListener('click', () => void this.refreshLocalModels());
     const compatibleProvider = isCompatibleAiProvider(this.current.aiProvider) ? this.current.aiProvider : null;
     if (compatibleProvider) {
@@ -534,11 +600,26 @@ export class SettingsPanel {
       baseUrl?.addEventListener('change', () => this.patchCompatibleAiProvider(compatibleProvider, { baseUrl: baseUrl.value.trim() }));
       const model = this.container.querySelector<HTMLInputElement>('#set-compatibleModel');
       model?.addEventListener('change', () => this.patchCompatibleAiProvider(compatibleProvider, { model: model.value.trim() }));
+      this.bindSearchableModelPicker(
+        'set-compatibleModel',
+        'btn-toggle-compatible-models',
+        'set-compatibleModelDropdown',
+        () => this.compatibleModelsCache,
+        (val) => this.patchCompatibleAiProvider(compatibleProvider, { model: val }),
+      );
       this.container.querySelector('#btn-detect-compatible-models')?.addEventListener('click', () => void this.refreshCompatibleModels());
     }
     const mcpServers = this.container.querySelector<HTMLTextAreaElement>('#set-mcpServersJson');
     mcpServers?.addEventListener('change', () => this.patch({ mcpServersJson: mcpServers.value.trim() || '{\n  "mcpServers": {}\n}' }));
     this.bind('set-commandApproval', 'change', el => this.patch({ commandApproval: (el as HTMLSelectElement).value as AppSettings['commandApproval'] }));
+    this.bind('set-thinkingLevel', 'change', el => this.patch({ thinkingLevel: (el as HTMLSelectElement).value as AppSettings['thinkingLevel'] }));
+    this.bind('set-imageProvider', 'change', el => this.patch({ imageProvider: (el as HTMLSelectElement).value as AppSettings['imageProvider'] }));
+    this.bind('set-imageAspectRatio', 'change', el => this.patch({ imageAspectRatio: (el as HTMLSelectElement).value as AppSettings['imageAspectRatio'] }));
+    this.bind('set-aiSearchEnabled', 'change', el => this.patch({ aiSearchEnabled: (el as HTMLInputElement).checked }));
+    this.bind('set-aiSearchProvider', 'change', el => this.patch({ aiSearchProvider: (el as HTMLSelectElement).value as AppSettings['aiSearchProvider'] }));
+    const aiSearchKey = this.container.querySelector<HTMLInputElement>('#set-aiSearchApiKey');
+    aiSearchKey?.addEventListener('change', () => this.patch({ aiSearchApiKey: aiSearchKey.value.trim() }));
+    this.bindKeyVisibility('set-aiSearchApiKey', 'btn-toggle-ai-search-key');
 
     // Terminal
     this.bind('set-terminalShell', 'change', el => this.patch({ terminalShell: (el as HTMLSelectElement).value as AppSettings['terminalShell'] }));
@@ -616,8 +697,6 @@ export class SettingsPanel {
     } catch {
       this.localModelsCache = [];
     }
-    const list = this.container.querySelector<HTMLElement>('#set-localModelList');
-    if (list) list.innerHTML = this.renderLocalModelDatalist();
     const el = this.container.querySelector<HTMLElement>('#local-ai-status');
     if (el) {
       el.textContent = this.localModelsCache.length > 0
@@ -640,8 +719,6 @@ export class SettingsPanel {
     } finally {
       if (button) button.disabled = false;
     }
-    const list = this.container.querySelector<HTMLElement>('#set-compatibleModelList');
-    if (list) list.innerHTML = this.renderCompatibleModelDatalist();
     const currentStatus = this.container.querySelector<HTMLElement>('#compatible-ai-status');
     if (currentStatus) {
       currentStatus.textContent = this.compatibleModelsCache.length
@@ -650,12 +727,106 @@ export class SettingsPanel {
     }
   }
 
-  private renderLocalModelDatalist(): string {
-    return this.localModelsCache.map(m => `<option value="${this.escapeAttr(m.value)}"></option>`).join('');
-  }
+  private bindSearchableModelPicker(
+    inputId: string,
+    toggleId: string,
+    dropdownId: string,
+    getOptions: () => { value: string; label: string }[],
+    onSelect: (value: string) => void,
+  ): void {
+    const input = this.container.querySelector<HTMLInputElement>(`#${inputId}`);
+    const toggle = this.container.querySelector<HTMLButtonElement>(`#${toggleId}`);
+    const dropdown = this.container.querySelector<HTMLElement>(`#${dropdownId}`);
+    if (!input || !toggle || !dropdown) return;
 
-  private renderCompatibleModelDatalist(): string {
-    return this.compatibleModelsCache.map((model) => `<option value="${this.escapeAttr(model.value)}"></option>`).join('');
+    let activeIdx = -1;
+    let filtered: { value: string; label: string }[] = [];
+
+    const close = () => {
+      dropdown.hidden = true;
+      activeIdx = -1;
+    };
+
+    const renderList = (query: string) => {
+      const q = query.trim().toLowerCase();
+      const all = getOptions();
+      filtered = q
+        ? all.filter((m) => m.value.toLowerCase().includes(q) || m.label.toLowerCase().includes(q))
+        : all;
+
+      if (filtered.length === 0) {
+        dropdown.hidden = true;
+        dropdown.innerHTML = '';
+        return;
+      }
+
+      if (activeIdx >= filtered.length) activeIdx = 0;
+      dropdown.innerHTML = filtered
+        .map(
+          (m, i) =>
+            `<button type="button" class="stab-model-option${i === activeIdx ? ' is-active' : ''}" data-idx="${i}" title="${this.escapeAttr(m.label)}">${this.escapeAttr(m.label)}</button>`,
+        )
+        .join('');
+      dropdown.hidden = false;
+
+      dropdown.querySelectorAll('.stab-model-option').forEach((btn) => {
+        btn.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          const idx = Number((btn as HTMLElement).dataset.idx);
+          const picked = filtered[idx];
+          if (picked) {
+            input.value = picked.value;
+            onSelect(picked.value);
+            close();
+          }
+        });
+      });
+    };
+
+    input.addEventListener('focus', () => renderList(''));
+    input.addEventListener('input', () => {
+      activeIdx = 0;
+      renderList(input.value);
+    });
+    input.addEventListener('keydown', (e) => {
+      if (dropdown.hidden) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          renderList('');
+        }
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        activeIdx = (activeIdx + 1) % filtered.length;
+        renderList(input.value);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        activeIdx = (activeIdx - 1 + filtered.length) % filtered.length;
+        renderList(input.value);
+      } else if (e.key === 'Enter' && activeIdx >= 0 && filtered[activeIdx]) {
+        e.preventDefault();
+        const picked = filtered[activeIdx];
+        input.value = picked.value;
+        onSelect(picked.value);
+        close();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      }
+    });
+    input.addEventListener('blur', () => {
+      setTimeout(close, 120);
+    });
+    toggle.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      if (dropdown.hidden) {
+        input.focus();
+        renderList('');
+      } else {
+        close();
+      }
+    });
   }
 
   private renderGeminiModelOptions(selectedModel: string): string {

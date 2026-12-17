@@ -3,10 +3,10 @@
  * Uses Anthropic's Messages API, streaming by default.
  */
 import https from 'https';
-import type { AiAgentAction, AiChatMessage, AiChatResult, AiEditorContext } from '../../shared/types';
+import type { AiAgentAction, AiChatMessage, AiChatResult, AiEditorContext, AiThinkingLevel, AppSettings } from '../../shared/types';
 import type { ListedModel } from './geminiService';
 import type { McpSession } from './mcpService';
-import { AGENT_WORKFLOW_INSTRUCTIONS, AgentRunState, executeAgentTool, loadProjectInstructions, toClaudeTools } from './agentTools';
+import { AGENT_WORKFLOW_INSTRUCTIONS, AgentRunState, executeAgentTool, loadProjectInstructions, toClaudeTools, type AgentAiSearchConfig } from './agentTools';
 import {
   AiAbortError,
   isAbortError,
@@ -116,8 +116,10 @@ interface ClaudeImageSource {
 }
 
 interface ClaudeContentBlock {
-  type: 'text' | 'tool_use' | 'tool_result' | 'image';
+  type: 'text' | 'tool_use' | 'tool_result' | 'image' | 'thinking';
   text?: string;
+  thinking?: string;
+  signature?: string;
   id?: string;
   name?: string;
   input?: Record<string, unknown>;
@@ -201,6 +203,25 @@ function toClaudeContent(message: AiChatMessage): string | ClaudeContentBlock[] 
 // Chat (tool-based agent)
 // ---------------------------------------------------------------------------
 
+function claudeThinkingBudget(level: AiThinkingLevel | undefined): number {
+  switch (level) {
+    case 'off':
+      return 0;
+    case 'low':
+      return 2048;
+    case 'high':
+      return 12000;
+    case 'medium':
+    default:
+      return 5000;
+  }
+}
+
+function claudeModelSupportsThinking(model: string): boolean {
+  const lower = model.toLowerCase();
+  return lower.includes('claude-sonnet-4') || lower.includes('claude-opus-4') || lower.includes('3-7-sonnet');
+}
+
 export async function chatWithClaude(
   apiKey: string,
   model: string,
@@ -209,6 +230,8 @@ export async function chatWithClaude(
   editorContext: AiEditorContext | null = null,
   callbacks: AiStreamCallbacks = {},
   mcpSession: McpSession | null = null,
+  aiSearchConfig?: AgentAiSearchConfig,
+  runtimeOptions?: { settings?: AppSettings; thinkingLevel?: AiThinkingLevel },
 ): Promise<AiChatResult> {
   if (!apiKey?.trim()) {
     return {
@@ -239,10 +262,13 @@ export async function chatWithClaude(
     content: toClaudeContent(m),
   }));
 
-  const runState = new AgentRunState(workspacePath);
+  const runState = new AgentRunState(workspacePath, aiSearchConfig, runtimeOptions?.settings);
   const tools: ClaudeToolSpec[] = toClaudeTools((mcpSession?.openAiTools ?? []).map((tool) => tool.function));
   const actions = runState.actions;
   const transcript: string[] = [];
+  const reasoningTranscript: string[] = [];
+  const budgetTokens = claudeThinkingBudget(runtimeOptions?.thinkingLevel);
+  let allowThinking = runtimeOptions?.thinkingLevel !== 'off' && claudeModelSupportsThinking(selectedModel);
   let iteration = 0;
   const maxIterations = 10;
 
@@ -251,18 +277,28 @@ export async function chatWithClaude(
       iteration++;
       throwIfAborted(callbacks.signal);
 
-      const body = JSON.stringify({
+      const buildBody = (withThinking: boolean) => JSON.stringify({
         model: selectedModel,
-        max_tokens: 8192,
+        max_tokens: withThinking ? Math.max(8192, budgetTokens + 4096) : 8192,
         system: systemPrompt,
         messages: claudeMessages,
         tools,
+        ...(withThinking && budgetTokens > 0
+          ? { thinking: { type: 'enabled', budget_tokens: budgetTokens } }
+          : {}),
         ...(callbacks.onDelta ? { stream: true } : {}),
       });
 
-      const turn = callbacks.onDelta
-        ? await streamTurn(apiKey, body, transcript, callbacks)
-        : await makeRequestWithRetry(apiKey, body, 3, callbacks.signal);
+      let turn = callbacks.onDelta
+        ? await streamTurn(apiKey, buildBody(allowThinking), transcript, reasoningTranscript, callbacks)
+        : await makeRequestWithRetry(apiKey, buildBody(allowThinking), 3, callbacks.signal);
+
+      if (turn.error && allowThinking && /thinking/i.test(turn.error.message ?? '')) {
+        allowThinking = false;
+        turn = callbacks.onDelta
+          ? await streamTurn(apiKey, buildBody(false), transcript, reasoningTranscript, callbacks)
+          : await makeRequestWithRetry(apiKey, buildBody(false), 3, callbacks.signal);
+      }
 
       if (turn.error) {
         if (transcript.length > 0) return { text: transcript.join('').trim(), actions: orUndefined(actions) };
@@ -284,6 +320,16 @@ export async function chatWithClaude(
 
       const toolUseBlocks = turn.content.filter((block) => block.type === 'tool_use');
       const textBlocks = turn.content.filter((block) => block.type === 'text');
+      if (!callbacks.onDelta) {
+        const thinkingText = turn.content
+          .filter((block) => block.type === 'thinking' && block.thinking)
+          .map((block) => block.thinking ?? '')
+          .join('\n\n');
+        if (thinkingText) {
+          if (reasoningTranscript.length > 0) reasoningTranscript.push('\n\n');
+          reasoningTranscript.push(thinkingText);
+        }
+      }
 
       if (toolUseBlocks.length > 0) {
         claudeMessages.push({ role: 'assistant', content: turn.content });
@@ -318,32 +364,36 @@ export async function chatWithClaude(
       }
 
       // Final turn: plain text.
+      const reasoning = reasoningTranscript.join('').trim() || undefined;
       const text = textBlocks.map((b) => b.text ?? '').join('\n').trim();
       if (callbacks.onDelta) {
         // Text was already streamed to the caller as it arrived.
         const full = transcript.join('').trim();
-        if (full) return { text: full, actions: orUndefined(actions) };
+        if (full) return { text: full, reasoning, actions: orUndefined(actions) };
       } else if (text) {
-        return { text, actions: orUndefined(actions) };
+        return { text, reasoning, actions: orUndefined(actions) };
       }
 
       if (actions.length > 0) return completedActionsFallback(actions);
-      return { error: 'Received an empty or unsupported response from Claude.', actions };
+      return { error: 'Received an empty or unsupported response from Claude.', reasoning, actions };
     }
   } catch (err) {
+    const reasoning = reasoningTranscript.join('').trim() || undefined;
     if (isAbortError(err)) {
       const partial = transcript.join('').trim();
       return partial
-        ? { text: partial, actions: orUndefined(actions) }
-        : { error: 'Cancelled.', actions: orUndefined(actions) };
+        ? { text: partial, reasoning, actions: orUndefined(actions) }
+        : { error: 'Cancelled.', reasoning, actions: orUndefined(actions) };
     }
     return {
       error: `Claude request failed: ${err instanceof Error ? err.message : String(err)}`,
+      reasoning,
       actions: orUndefined(actions),
     };
   }
 
-  if (transcript.length > 0) return { text: transcript.join('').trim(), actions: orUndefined(actions) };
+  const reasoning = reasoningTranscript.join('').trim() || undefined;
+  if (transcript.length > 0) return { text: transcript.join('').trim(), reasoning, actions: orUndefined(actions) };
   if (actions.length > 0) return completedActionsFallback(actions);
   return {
     error: 'Agent stopped after reaching maximum iterations (10).',
@@ -401,6 +451,8 @@ interface ClaudeStreamEvent {
   delta?: {
     type?: string;
     text?: string;
+    thinking?: string;
+    signature?: string;
     partial_json?: string;
     stop_reason?: string;
   };
@@ -416,6 +468,7 @@ async function streamTurn(
   apiKey: string,
   body: string,
   transcript: string[],
+  reasoningTranscript: string[],
   callbacks: AiStreamCallbacks,
 ): Promise<ClaudeTurn> {
   // Blocks are keyed by index; tool_use arguments accumulate as raw JSON text.
@@ -423,6 +476,7 @@ async function streamTurn(
   let stopReason: string | null = null;
   let streamError: ClaudeApiError | undefined;
   let wroteThisTurn = false;
+  let wroteReasoningThisTurn = false;
 
   const result = await requestSse({
     url: `${CLAUDE_ORIGIN}${CLAUDE_PATH}`,
@@ -452,6 +506,8 @@ async function streamTurn(
           const kind = event.content_block.type;
           if (kind === 'text') {
             blocks.set(event.index, { block: { type: 'text', text: '' }, json: '' });
+          } else if (kind === 'thinking') {
+            blocks.set(event.index, { block: { type: 'thinking', thinking: '' }, json: '' });
           } else if (kind === 'tool_use') {
             blocks.set(event.index, {
               block: { type: 'tool_use', id: event.content_block.id, name: event.content_block.name, input: {} },
@@ -481,6 +537,17 @@ async function streamTurn(
             wroteThisTurn = true;
             transcript.push(event.delta.text);
             callbacks.onDelta?.(event.delta.text);
+          } else if (event.delta?.type === 'thinking_delta' && event.delta.thinking) {
+            entry.block.thinking = (entry.block.thinking ?? '') + event.delta.thinking;
+            if (!wroteReasoningThisTurn && reasoningTranscript.length > 0) {
+              reasoningTranscript.push('\n\n');
+              callbacks.onReasoningDelta?.('\n\n');
+            }
+            wroteReasoningThisTurn = true;
+            reasoningTranscript.push(event.delta.thinking);
+            callbacks.onReasoningDelta?.(event.delta.thinking);
+          } else if (event.delta?.type === 'signature_delta' && event.delta.signature) {
+            entry.block.signature = (entry.block.signature ?? '') + event.delta.signature;
           } else if (event.delta?.type === 'input_json_delta' && event.delta.partial_json) {
             entry.json += event.delta.partial_json;
           }

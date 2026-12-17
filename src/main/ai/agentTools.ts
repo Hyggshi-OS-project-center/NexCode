@@ -18,15 +18,17 @@
  */
 import fs from 'fs';
 import path from 'path';
-import type { AiAgentAction, AiAgentSearchMatch } from '../../shared/types';
+import type { AiAgentAction, AiAgentSearchMatch, AppSettings } from '../../shared/types';
 import { runCommandCapture } from './agentWorkflow';
+import { fetchUrlContent, performAiSearch, type AiSearchProvider } from './aiSearch';
+import { generateAiImage } from './imageGen';
 
 // ---------------------------------------------------------------------------
 // Neutral tool schema (provider-agnostic) + converters
 // ---------------------------------------------------------------------------
 
 interface NeutralParam {
-  type: 'string' | 'boolean';
+  type: 'string' | 'boolean' | 'number';
   description: string;
 }
 
@@ -112,6 +114,54 @@ export const AGENT_TOOL_DEFS: NeutralToolDef[] = [
       command: { type: 'string', description: 'Shell command to execute' },
     },
     required: ['command'],
+  },
+  {
+    name: 'ai_search',
+    description:
+      'Searches the public web for up-to-date documentation, library APIs, error messages, and package info. Use search_files instead for local workspace code.',
+    params: {
+      query: {
+        type: 'string',
+        description: 'Web search query (e.g. "Electron BrowserWindow options" or an error message).',
+      },
+      maxResults: {
+        type: 'number',
+        description: 'Optional maximum number of search results to return (1-10, defaults to 5).',
+      },
+    },
+    required: ['query'],
+  },
+  {
+    name: 'fetch_url',
+    description:
+      'Fetches and extracts readable text from an http:// or https:// web URL (such as a documentation page returned by ai_search).',
+    params: {
+      url: {
+        type: 'string',
+        description: 'Full http:// or https:// URL to fetch.',
+      },
+    },
+    required: ['url'],
+  },
+  {
+    name: 'generate_image',
+    description:
+      'Generates an AI image from a text prompt and saves it to the workspace (or temporary directory), returning the file path and preview.',
+    params: {
+      prompt: {
+        type: 'string',
+        description: 'Detailed visual description of the image to generate.',
+      },
+      aspectRatio: {
+        type: 'string',
+        description: 'Optional aspect ratio / frame: "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", or "21:9". Defaults to user setting or "1:1".',
+      },
+      outputPath: {
+        type: 'string',
+        description: 'Optional relative or absolute path where the generated image should be saved (e.g. "assets/logo.png").',
+      },
+    },
+    required: ['prompt'],
   },
 ];
 
@@ -296,6 +346,23 @@ function stripWrappingCodeFence(text: string): string {
   return m ? m[1] : text;
 }
 
+export interface AgentAiSearchConfig {
+  enabled: boolean;
+  provider: AiSearchProvider;
+  apiKey?: string;
+}
+
+/** Builds AgentAiSearchConfig with defaults from AppSettings. */
+export function buildAiSearchConfig(
+  settings: Pick<AppSettings, 'aiSearchEnabled' | 'aiSearchProvider' | 'aiSearchApiKey'>,
+): AgentAiSearchConfig {
+  return {
+    enabled: settings.aiSearchEnabled !== false,
+    provider: settings.aiSearchProvider ?? 'duckduckgo',
+    apiKey: settings.aiSearchApiKey?.trim() || undefined,
+  };
+}
+
 /**
  * Per-run state shared across every tool call made during a single agent
  * loop. `pendingFiles` is the "virtual overlay": once the agent stages a
@@ -309,7 +376,11 @@ export class AgentRunState {
   /** path -> pending content, or null if the file is staged for deletion */
   private readonly pendingFiles = new Map<string, string | null>();
 
-  constructor(readonly workspacePath: string | null) { }
+  constructor(
+    readonly workspacePath: string | null,
+    readonly aiSearchConfig?: AgentAiSearchConfig,
+    readonly settings?: AppSettings,
+  ) { }
 
   private async readWithOverlay(resolved: string): Promise<string> {
     if (this.pendingFiles.has(resolved)) {
@@ -500,6 +571,86 @@ export class AgentRunState {
       },
     };
   }
+
+  private ensureAiSearchEnabled(): void {
+    if (this.aiSearchConfig?.enabled === false) {
+      throw new Error('AI Search is disabled in Settings. Enable AI Search in Settings → AI to use web search and URL fetching.');
+    }
+  }
+
+  async aiSearch(query: string, maxResults?: number): Promise<{ result: string }> {
+    this.ensureAiSearchEnabled();
+    const trimmedQuery = query.trim();
+    if (!trimmedQuery) {
+      throw new Error('ai_search requires a non-empty "query" argument.');
+    }
+
+    const response = await performAiSearch(trimmedQuery, {
+      provider: this.aiSearchConfig?.provider ?? 'duckduckgo',
+      apiKey: this.aiSearchConfig?.apiKey,
+      maxResults,
+    });
+
+    const shortQuery = trimmedQuery.length > 80 ? `${trimmedQuery.slice(0, 77)}...` : trimmedQuery;
+    this.actions.push({
+      type: 'ai_search',
+      label: `Search: "${shortQuery}"`,
+    });
+    return { result: response.formatted };
+  }
+
+  async fetchUrl(url: string): Promise<{ result: string }> {
+    this.ensureAiSearchEnabled();
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl) {
+      throw new Error('fetch_url requires a non-empty "url" argument.');
+    }
+
+    const content = await fetchUrlContent(trimmedUrl);
+    const shortUrl = trimmedUrl.length > 100 ? `${trimmedUrl.slice(0, 97)}...` : trimmedUrl;
+    this.actions.push({
+      type: 'fetch_url',
+      label: `Fetch: ${shortUrl}`,
+    });
+    return { result: content };
+  }
+
+  async generateImage(prompt: string, aspectRatio?: string, outputPath?: string): Promise<{ result?: string; error?: string }> {
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedPrompt) {
+      return { error: 'generate_image requires a non-empty "prompt" argument.' };
+    }
+    if (!this.settings) {
+      return { error: 'Image generation settings are unavailable in this context.' };
+    }
+
+    const usedRatio = aspectRatio || this.settings.imageAspectRatio || '1:1';
+    const gen = await generateAiImage({
+      prompt: trimmedPrompt,
+      aspectRatio: usedRatio,
+      outputPath,
+      workspacePath: this.workspacePath,
+      settings: this.settings,
+    });
+
+    if (!gen.ok || !gen.filePath) {
+      return { error: gen.error ?? 'Failed to generate image.' };
+    }
+
+    const shortPrompt = trimmedPrompt.length > 60 ? `${trimmedPrompt.slice(0, 57)}...` : trimmedPrompt;
+    this.actions.push({
+      type: 'generate_image',
+      path: gen.filePath,
+      imagePath: gen.filePath,
+      imageDataUrl: gen.dataUrl,
+      imagePrompt: trimmedPrompt,
+      label: `Generated image (${usedRatio}): "${shortPrompt}" (${displayPath(gen.filePath, this.workspacePath)})`,
+    });
+
+    return {
+      result: `Image generated via ${gen.provider ?? 'AI'} and saved to ${gen.filePath}.`,
+    };
+  }
 }
 
 /**
@@ -557,6 +708,32 @@ export async function executeAgentTool(
         return await state.searchFiles(String(args.query ?? ''), args.filePattern ? String(args.filePattern) : undefined);
       case 'run_command':
         return await state.runCommand(String(args.command ?? ''));
+      case 'ai_search': {
+        if (state.aiSearchConfig?.enabled === false) {
+          return { error: 'AI Search is disabled in Settings. Enable AI Search in Settings → AI to use web search.' };
+        }
+        const query = pickString(args, ['query', 'q', 'search_query', 'searchQuery']);
+        const maxResultsRaw = args.maxResults ?? args.max_results;
+        const maxResults = typeof maxResultsRaw === 'number'
+          ? maxResultsRaw
+          : typeof maxResultsRaw === 'string' && maxResultsRaw.trim()
+            ? Number(maxResultsRaw)
+            : undefined;
+        return await state.aiSearch(query, maxResults);
+      }
+      case 'fetch_url': {
+        if (state.aiSearchConfig?.enabled === false) {
+          return { error: 'AI Search is disabled in Settings. Enable AI Search in Settings → AI to fetch URLs.' };
+        }
+        const url = pickString(args, ['url', 'uri', 'href', 'link']);
+        return await state.fetchUrl(url);
+      }
+      case 'generate_image': {
+        const prompt = pickString(args, ['prompt', 'description', 'text']);
+        const aspectRatio = pickString(args, ['aspectRatio', 'aspect_ratio', 'ratio']) || undefined;
+        const outputPath = pickString(args, ['outputPath', 'output_path', 'filePath', 'path']) || undefined;
+        return await state.generateImage(prompt, aspectRatio, outputPath);
+      }
       default:
         return { error: `Unknown function: ${name}` };
     }
@@ -568,6 +745,8 @@ export async function executeAgentTool(
 /** Shared system-prompt fragment describing the exploration + edit workflow. */
 export const AGENT_WORKFLOW_INSTRUCTIONS = [
   'Explore before you edit: use list_directory and search_files to find the relevant files instead of guessing paths.',
+  'Use search_files and list_directory for local workspace code; use ai_search to look up up-to-date documentation, APIs, package versions, or unfamiliar error messages on the web, and fetch_url to read a specific http/https documentation page.',
+  'Use generate_image when the user asks you to create, draw, or generate an image, illustration, icon, or visual asset.',
   'When the user asks you to create or change files, you MUST call write_file; do not only paste code in chat.',
   'write_file arguments: "filePath" is a string path and "content" is the complete file text as ONE plain string (never an object, never an array).',
   'If changing the active file or selected code, call write_file with the active file path and the full updated file content.',

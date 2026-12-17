@@ -2,14 +2,16 @@
  * OpenRouter API service: OpenAI-compatible autonomous agent with file and terminal tools.
  */
 import https from 'https';
-import type { AiAgentAction, AiChatMessage, AiChatResult, AiEditorContext } from '../../shared/types';
-import { AGENT_WORKFLOW_INSTRUCTIONS, AgentRunState, executeAgentTool, loadProjectInstructions, toOpenAiTools } from './agentTools';
+import type { AiAgentAction, AiChatMessage, AiChatResult, AiEditorContext, AiThinkingLevel, AppSettings } from '../../shared/types';
+import { AGENT_WORKFLOW_INSTRUCTIONS, AgentRunState, executeAgentTool, loadProjectInstructions, toOpenAiTools, type AgentAiSearchConfig } from './agentTools';
 import type { ListedModel } from './geminiService';
 import type { McpSession } from './mcpService';
 import {
   AiAbortError,
+  extractThinkBlocks,
   isAbortError,
   requestSse,
+  ThinkTagParser,
   throwIfAborted,
   ToolCallAccumulator,
   type AiStreamCallbacks,
@@ -119,6 +121,8 @@ interface OpenRouterToolCall {
 interface OpenRouterMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | OpenRouterMessagePart[] | null;
+  reasoning?: string;
+  reasoning_content?: string;
   tool_calls?: OpenRouterToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -169,6 +173,8 @@ export async function chatWithOpenRouter(
   modelCache?: ListedModel[],
   callbacks: AiStreamCallbacks = {},
   mcpSession: McpSession | null = null,
+  aiSearchConfig?: AgentAiSearchConfig,
+  runtimeOptions?: { settings?: AppSettings; thinkingLevel?: AiThinkingLevel },
 ): Promise<AiChatResult> {
   if (!apiKey?.trim()) {
     return {
@@ -217,10 +223,12 @@ export async function chatWithOpenRouter(
     })),
   ];
 
-  const runState = new AgentRunState(workspacePath);
+  const runState = new AgentRunState(workspacePath, aiSearchConfig, runtimeOptions?.settings);
   const tools = toOpenAiTools((mcpSession?.openAiTools ?? []).map((tool) => tool.function));
   const actions = runState.actions;
   const transcript: string[] = [];
+  const reasoningTranscript: string[] = [];
+  const thinkingLevel = runtimeOptions?.thinkingLevel;
   let iteration = 0;
   const maxIterations = 10;
 
@@ -236,11 +244,12 @@ export async function chatWithOpenRouter(
         temperature: 0.2,
         top_p: 0.95,
         max_tokens: 8192,
+        ...(thinkingLevel && thinkingLevel !== 'off' ? { reasoning: { effort: thinkingLevel } } : {}),
         ...(callbacks.onDelta ? { stream: true } : {}),
       });
 
       const json = callbacks.onDelta
-        ? await streamTurn(apiKey, body, transcript, callbacks)
+        ? await streamTurn(apiKey, body, transcript, reasoningTranscript, callbacks)
         : await makeRequestWithRetry(apiKey, body, 3, callbacks.signal);
 
       if (json.error) {
@@ -307,30 +316,44 @@ export async function chatWithOpenRouter(
         continue;
       }
 
+      if (!callbacks.onDelta) {
+        const directReasoning = message.reasoning_content || message.reasoning || '';
+        if (directReasoning) {
+          if (reasoningTranscript.length > 0) reasoningTranscript.push('\n\n');
+          reasoningTranscript.push(directReasoning);
+        }
+      }
+
+      const reasoning = reasoningTranscript.join('').trim() || undefined;
       if (callbacks.onDelta) {
         const full = transcript.join('').trim();
-        if (full) return { text: full, actions: orUndefined(actions) };
+        if (full) return { text: full, reasoning, actions: orUndefined(actions) };
       } else if (typeof message.content === 'string' && message.content.trim()) {
-        return { text: message.content.trim(), actions: orUndefined(actions) };
+        const extracted = extractThinkBlocks(message.content.trim());
+        const combinedReasoning = [reasoning, extracted.reasoning].filter(Boolean).join('\n\n') || undefined;
+        return { text: extracted.text || message.content.trim(), reasoning: combinedReasoning, actions: orUndefined(actions) };
       }
 
       if (actions.length > 0) return completedActionsFallback(actions);
-      return { error: 'Received an empty or unsupported response from OpenRouter.', actions };
+      return { error: 'Received an empty or unsupported response from OpenRouter.', reasoning, actions };
     }
   } catch (err) {
+    const reasoning = reasoningTranscript.join('').trim() || undefined;
     if (isAbortError(err)) {
       const partial = transcript.join('').trim();
       return partial
-        ? { text: partial, actions: orUndefined(actions) }
-        : { error: 'Cancelled.', actions: orUndefined(actions) };
+        ? { text: partial, reasoning, actions: orUndefined(actions) }
+        : { error: 'Cancelled.', reasoning, actions: orUndefined(actions) };
     }
     return {
       error: `OpenRouter request failed: ${err instanceof Error ? err.message : String(err)}`,
+      reasoning,
       actions: orUndefined(actions),
     };
   }
 
-  if (transcript.length > 0) return { text: transcript.join('').trim(), actions: orUndefined(actions) };
+  const reasoning = reasoningTranscript.join('').trim() || undefined;
+  if (transcript.length > 0) return { text: transcript.join('').trim(), reasoning, actions: orUndefined(actions) };
   if (actions.length > 0) return completedActionsFallback(actions);
   return {
     error: 'Agent stopped after reaching maximum iterations (10).',
@@ -356,15 +379,42 @@ export async function streamOpenAiCompatibleTurn(options: {
   body: string;
   timeoutMs: number;
   transcript: string[];
+  reasoningTranscript?: string[];
   callbacks: AiStreamCallbacks;
 }): Promise<OpenRouterResponse> {
-  const { url, headers, body, timeoutMs, transcript, callbacks } = options;
+  const { url, headers, body, timeoutMs, transcript, reasoningTranscript, callbacks } = options;
 
   const toolCalls = new ToolCallAccumulator();
   let finishReason: string | undefined;
   let streamError: { message?: string; code?: number } | undefined;
   let content = '';
   let wroteThisTurn = false;
+  let wroteReasoningThisTurn = false;
+
+  const emitReasoning = (chunk: string) => {
+    if (!chunk) return;
+    if (!wroteReasoningThisTurn && reasoningTranscript && reasoningTranscript.length > 0) {
+      reasoningTranscript.push('\n\n');
+      callbacks.onReasoningDelta?.('\n\n');
+    }
+    wroteReasoningThisTurn = true;
+    reasoningTranscript?.push(chunk);
+    callbacks.onReasoningDelta?.(chunk);
+  };
+
+  const emitText = (chunk: string) => {
+    if (!chunk) return;
+    if (!wroteThisTurn && transcript.length > 0) {
+      transcript.push('\n\n');
+      callbacks.onDelta?.('\n\n');
+    }
+    wroteThisTurn = true;
+    content += chunk;
+    transcript.push(chunk);
+    callbacks.onDelta?.(chunk);
+  };
+
+  const thinkParser = new ThinkTagParser(emitText, emitReasoning);
 
   const result = await requestSse({
     url,
@@ -379,6 +429,8 @@ export async function streamOpenAiCompatibleTurn(options: {
         choices?: {
           delta?: {
             content?: string | null;
+            reasoning_content?: string | null;
+            reasoning?: string | null;
             tool_calls?: {
               index?: number;
               id?: string;
@@ -403,16 +455,14 @@ export async function streamOpenAiCompatibleTurn(options: {
       const choice = chunk.choices?.[0];
       if (choice?.finish_reason) finishReason = choice.finish_reason;
 
+      const reasoningChunk = choice?.delta?.reasoning_content ?? choice?.delta?.reasoning;
+      if (typeof reasoningChunk === 'string' && reasoningChunk.length > 0) {
+        emitReasoning(reasoningChunk);
+      }
+
       const text = choice?.delta?.content;
       if (typeof text === 'string' && text.length > 0) {
-        if (!wroteThisTurn && transcript.length > 0) {
-          transcript.push('\n\n');
-          callbacks.onDelta?.('\n\n');
-        }
-        wroteThisTurn = true;
-        content += text;
-        transcript.push(text);
-        callbacks.onDelta?.(text);
+        thinkParser.push(text);
       }
 
       for (const [position, fragment] of (choice?.delta?.tool_calls ?? []).entries()) {
@@ -424,6 +474,8 @@ export async function streamOpenAiCompatibleTurn(options: {
       }
     },
   });
+
+  thinkParser.flush();
 
   if (result.errorBody !== null) {
     try {
@@ -463,6 +515,7 @@ function streamTurn(
   apiKey: string,
   body: string,
   transcript: string[],
+  reasoningTranscript: string[],
   callbacks: AiStreamCallbacks,
 ): Promise<OpenRouterResponse> {
   return streamOpenAiCompatibleTurn({
@@ -476,6 +529,7 @@ function streamTurn(
     body,
     timeoutMs: 180_000,
     transcript,
+    reasoningTranscript,
     callbacks,
   });
 }

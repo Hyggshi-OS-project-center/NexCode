@@ -2,8 +2,8 @@
  * Gemini API service — autonomous agent with file and terminal tools.
  */
 import https from 'https';
-import type { AiAgentAction, AiChatMessage, AiChatResult, AiEditorContext } from '../../shared/types';
-import { AGENT_WORKFLOW_INSTRUCTIONS, AgentRunState, executeAgentTool, loadProjectInstructions, toGeminiTools } from './agentTools';
+import type { AiAgentAction, AiChatMessage, AiChatResult, AiEditorContext, AiThinkingLevel, AppSettings } from '../../shared/types';
+import { AGENT_WORKFLOW_INSTRUCTIONS, AgentRunState, executeAgentTool, loadProjectInstructions, toGeminiTools, type AgentAiSearchConfig } from './agentTools';
 import type { McpSession } from './mcpService';
 import {
   AiAbortError,
@@ -156,6 +156,25 @@ function normalizeGeminiModel(model: string): string {
 /**
  * Send a conversation to Gemini; runs an autonomous tool loop until the model replies with text.
  */
+function thinkingBudgetForLevel(level: AiThinkingLevel | undefined): number | null {
+  switch (level) {
+    case 'off':
+      return 0;
+    case 'low':
+      return 1024;
+    case 'high':
+      return 16384;
+    case 'medium':
+    default:
+      return 8192;
+  }
+}
+
+function modelSupportsThinkingConfig(model: string): boolean {
+  const lower = model.toLowerCase();
+  return lower.includes('2.5') || lower.includes('gemini-3') || lower.includes('thinking');
+}
+
 export async function chatWithGemini(
   apiKey: string,
   model: string,
@@ -164,6 +183,8 @@ export async function chatWithGemini(
   editorContext: AiEditorContext | null = null,
   callbacks: AiStreamCallbacks = {},
   mcpSession: McpSession | null = null,
+  aiSearchConfig?: AgentAiSearchConfig,
+  runtimeOptions?: { settings?: AppSettings; thinkingLevel?: AiThinkingLevel },
 ): Promise<AiChatResult> {
   if (!apiKey?.trim()) {
     return { error: 'No API key configured. Open Settings → AI / Gemini and add your API key.' };
@@ -210,10 +231,13 @@ export async function chatWithGemini(
   const generatePath = `/v1beta/models/${encodeURIComponent(selectedModel)}:generateContent?key=${encodedKey}`;
   const streamPath = `/v1beta/models/${encodeURIComponent(selectedModel)}:streamGenerateContent?alt=sse&key=${encodedKey}`;
 
-  const runState = new AgentRunState(workspacePath);
+  const runState = new AgentRunState(workspacePath, aiSearchConfig, runtimeOptions?.settings);
   const tools = toGeminiTools((mcpSession?.openAiTools ?? []).map((tool) => tool.function));
   const actions = runState.actions;
   const transcript: string[] = [];
+  const reasoningTranscript: string[] = [];
+  let allowThinkingConfig = runtimeOptions?.thinkingLevel !== 'off' && modelSupportsThinkingConfig(selectedModel);
+  const thinkingBudget = thinkingBudgetForLevel(runtimeOptions?.thinkingLevel);
   let iteration = 0;
   const maxIterations = 10;
 
@@ -222,7 +246,7 @@ export async function chatWithGemini(
       iteration++;
       throwIfAborted(callbacks.signal);
 
-      const body = JSON.stringify({
+      const buildBody = (withThinking: boolean) => JSON.stringify({
         contents,
         tools,
         generationConfig: {
@@ -230,13 +254,23 @@ export async function chatWithGemini(
           topP: 0.95,
           topK: 40,
           maxOutputTokens: 8192,
+          ...(withThinking && thinkingBudget && thinkingBudget > 0
+            ? { thinkingConfig: { includeThoughts: true, thinkingBudget } }
+            : {}),
         },
         systemInstruction,
       });
 
-      const json = callbacks.onDelta
-        ? await streamTurn(streamPath, body, transcript, callbacks)
-        : await makeRequestWithRetry(generatePath, body, 3, callbacks.signal);
+      let json = callbacks.onDelta
+        ? await streamTurn(streamPath, buildBody(allowThinkingConfig), transcript, reasoningTranscript, callbacks)
+        : await makeRequestWithRetry(generatePath, buildBody(allowThinkingConfig), 3, callbacks.signal);
+
+      if (json.error && allowThinkingConfig && json.error.code === 400 && /think/i.test(json.error.message ?? '')) {
+        allowThinkingConfig = false;
+        json = callbacks.onDelta
+          ? await streamTurn(streamPath, buildBody(false), transcript, reasoningTranscript, callbacks)
+          : await makeRequestWithRetry(generatePath, buildBody(false), 3, callbacks.signal);
+      }
 
       if (json.error) {
         if (transcript.length > 0) return { text: transcript.join('').trim(), actions: orUndefined(actions) };
@@ -256,7 +290,17 @@ export async function chatWithGemini(
         };
       }
 
-      // Skip "thought" parts — they are internal reasoning, not an answer.
+      // Skip "thought" parts from visible answer, but collect them when non-streamed.
+      if (!callbacks.onDelta) {
+        const thoughtText = candidateContent.parts
+          .filter((part) => part.thought === true && typeof part.text === 'string')
+          .map((part) => part.text ?? '')
+          .join('');
+        if (thoughtText) {
+          if (reasoningTranscript.length > 0) reasoningTranscript.push('\n\n');
+          reasoningTranscript.push(thoughtText);
+        }
+      }
       const visibleParts = candidateContent.parts.filter((part) => part.thought !== true);
 
       /*
@@ -304,25 +348,28 @@ export async function chatWithGemini(
       }
 
       // No tool calls left — this turn is the answer.
+      const reasoning = reasoningTranscript.join('').trim() || undefined;
       if (callbacks.onDelta) {
         const full = transcript.join('').trim();
-        if (full) return { text: full, actions: orUndefined(actions) };
+        if (full) return { text: full, reasoning, actions: orUndefined(actions) };
       } else {
         const text = visibleParts.map((part) => part.text ?? '').join('').trim();
-        if (text) return { text, actions: orUndefined(actions) };
+        if (text) return { text, reasoning, actions: orUndefined(actions) };
       }
 
-      return { error: 'Received an empty or unsupported response from Gemini.', actions };
+      return { error: 'Received an empty or unsupported response from Gemini.', reasoning, actions };
     }
   } catch (err) {
+    const reasoning = reasoningTranscript.join('').trim() || undefined;
     if (isAbortError(err)) {
       const partial = transcript.join('').trim();
       return partial
-        ? { text: partial, actions: orUndefined(actions) }
-        : { error: 'Cancelled.', actions: orUndefined(actions) };
+        ? { text: partial, reasoning, actions: orUndefined(actions) }
+        : { error: 'Cancelled.', reasoning, actions: orUndefined(actions) };
     }
     return {
       error: `Gemini request failed: ${err instanceof Error ? err.message : String(err)}`,
+      reasoning,
       actions: orUndefined(actions),
     };
   }
@@ -349,6 +396,7 @@ async function streamTurn(
   urlPath: string,
   body: string,
   transcript: string[],
+  reasoningTranscript: string[],
   callbacks: AiStreamCallbacks,
 ): Promise<GeminiResponse> {
   const parts: GeminiPart[] = [];
@@ -356,6 +404,7 @@ async function streamTurn(
   let streamError: { message?: string; code?: number } | undefined;
   let textPart: GeminiPart | null = null;
   let wroteThisTurn = false;
+  let wroteReasoningThisTurn = false;
 
   const result = await requestSse({
     url: `https://${GEMINI_HOST}${urlPath}`,
@@ -380,7 +429,18 @@ async function streamTurn(
       if (candidate?.finishReason) finishReason = candidate.finishReason;
 
       for (const part of candidate?.content?.parts ?? []) {
-        if (part.thought === true) continue;
+        if (part.thought === true) {
+          if (typeof part.text === 'string' && part.text.length > 0) {
+            if (!wroteReasoningThisTurn && reasoningTranscript.length > 0) {
+              reasoningTranscript.push('\n\n');
+              callbacks.onReasoningDelta?.('\n\n');
+            }
+            wroteReasoningThisTurn = true;
+            reasoningTranscript.push(part.text);
+            callbacks.onReasoningDelta?.(part.text);
+          }
+          continue;
+        }
 
         if (part.functionCall) {
           parts.push(part);

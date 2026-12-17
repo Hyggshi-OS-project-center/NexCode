@@ -226,11 +226,22 @@ body.reduce-motion *::after {
   background: var(--accent-primary, #4c8bf5);
 }
 
-/* Editor area pushed right by sidebar so content isn't under the overlay */
+/* Editor area pushed by left/right sidebars so content isn't under the overlay */
 .editor-area {
   grid-column: 2;
   margin-left: calc(var(--sidebar-width, 280px) + 6px);
-  transition: margin-left 200ms ease;
+  margin-right: 0;
+  transition: margin-left 200ms ease, margin-right 150ms ease;
+}
+
+.app-shell.sidebar-secondary-open .editor-area {
+  margin-right: calc(var(--sidebar-secondary-width, 340px) + 6px);
+}
+
+.app-shell.is-resizing-secondary .editor-area,
+.app-shell.is-resizing-secondary .sidebar-secondary,
+.app-shell.is-resizing-secondary .sidebar-secondary-resizer {
+  transition: none !important;
 }
 
 /* Collapsed state: slide sidebar off-screen, remove editor margin */
@@ -259,7 +270,7 @@ body.reduce-motion *::after {
   bottom: 0;
   width: var(--sidebar-secondary-width, 340px);
   z-index: 20;
-  box-shadow: -4px 0 12px rgba(0, 0, 0, 0.25);
+  border-left: 1px solid var(--border-subtle, #2d2d30);
   transform: translateX(100%);
   visibility: hidden;
   transition: transform 0.15s ease;
@@ -268,6 +279,30 @@ body.reduce-motion *::after {
 .app-shell.sidebar-secondary-open .sidebar-secondary {
   transform: translateX(0);
   visibility: visible;
+}
+
+.sidebar-secondary-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: var(--sidebar-secondary-width, 340px);
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+  z-index: 21;
+  visibility: hidden;
+  pointer-events: none;
+  transition: background 0.15s ease;
+}
+
+.app-shell.sidebar-secondary-open .sidebar-secondary-resizer {
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.sidebar-secondary-resizer:hover,
+.sidebar-secondary-resizer.dragging {
+  background: var(--accent-primary, #4c8bf5);
 }
 
 /* Chat panel inside secondary sidebar fills the full height */

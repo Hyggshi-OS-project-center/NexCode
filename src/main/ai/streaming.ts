@@ -39,6 +39,8 @@ export function throwIfAborted(signal?: AbortSignal): void {
 export interface AiStreamCallbacks {
   /** Every text fragment, in order, as the model produces it. */
   onDelta?: (text: string) => void;
+  /** Every thinking / reasoning fragment, in order, as the model produces it. */
+  onReasoningDelta?: (reasoning: string) => void;
   /** A step of the agent loop started or finished (tool calls, thinking). */
   onStatus?: (status: {
     label: string;
@@ -47,6 +49,79 @@ export interface AiStreamCallbacks {
   }) => void;
   /** Aborts the in-flight HTTP request and stops the agent loop. */
   signal?: AbortSignal;
+}
+
+/**
+ * Splits inline `<think>...</think>` reasoning blocks out of streamed text chunks
+ * (used by DeepSeek R1, Qwen, Ollama, and OpenRouter reasoning models) even when
+ * tags straddle chunk boundaries.
+ */
+export class ThinkTagParser {
+  private buffer = '';
+  private inThink = false;
+
+  constructor(
+    private readonly onText: (text: string) => void,
+    private readonly onReasoning: (reasoning: string) => void,
+  ) {}
+
+  push(chunk: string): void {
+    if (!chunk) return;
+    this.buffer += chunk;
+
+    while (this.buffer.length > 0) {
+      if (this.inThink) {
+        const closeIdx = this.buffer.indexOf('</think>');
+        if (closeIdx !== -1) {
+          const thought = this.buffer.slice(0, closeIdx);
+          if (thought) this.onReasoning(thought);
+          this.buffer = this.buffer.slice(closeIdx + '</think>'.length);
+          this.inThink = false;
+          continue;
+        }
+        // Hold back up to 7 chars in case '</think>' is split across chunks.
+        const safeLen = this.buffer.length - 7;
+        if (safeLen > 0) {
+          this.onReasoning(this.buffer.slice(0, safeLen));
+          this.buffer = this.buffer.slice(safeLen);
+        }
+        break;
+      } else {
+        const openIdx = this.buffer.indexOf('<think>');
+        if (openIdx !== -1) {
+          const text = this.buffer.slice(0, openIdx);
+          if (text) this.onText(text);
+          this.buffer = this.buffer.slice(openIdx + '<think>'.length);
+          this.inThink = true;
+          continue;
+        }
+        // Hold back up to 6 chars in case '<think>' is split across chunks.
+        const safeLen = this.buffer.length - 6;
+        if (safeLen > 0) {
+          this.onText(this.buffer.slice(0, safeLen));
+          this.buffer = this.buffer.slice(safeLen);
+        }
+        break;
+      }
+    }
+  }
+
+  flush(): void {
+    if (!this.buffer) return;
+    if (this.inThink) this.onReasoning(this.buffer);
+    else this.onText(this.buffer);
+    this.buffer = '';
+  }
+}
+
+/** Extracts `<think>...</think>` blocks from a complete non-streamed response. */
+export function extractThinkBlocks(raw: string): { text: string; reasoning: string } {
+  const thoughts: string[] = [];
+  const text = raw.replace(/<think>([\s\S]*?)<\/think>/g, (_m, inner: string) => {
+    if (inner.trim()) thoughts.push(inner.trim());
+    return '';
+  }).trim();
+  return { text, reasoning: thoughts.join('\n\n') };
 }
 
 export interface SseRequestOptions {

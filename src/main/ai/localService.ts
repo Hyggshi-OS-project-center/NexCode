@@ -13,7 +13,7 @@
  */
 import http from 'http';
 import https from 'https';
-import type { AiChatMessage, AiChatResult, AiEditorContext } from '../../shared/types';
+import type { AiChatMessage, AiChatResult, AiEditorContext, AiThinkingLevel, AppSettings } from '../../shared/types';
 import {
   AGENT_TOOL_DEFS,
   AGENT_WORKFLOW_INSTRUCTIONS,
@@ -21,6 +21,7 @@ import {
   executeAgentTool,
   resolveInWorkspace,
   toOpenAiTools,
+  type AgentAiSearchConfig,
 } from './agentTools';
 import type { ListedModel } from './geminiService';
 import {
@@ -29,7 +30,7 @@ import {
   hasImageAttachment,
   streamOpenAiCompatibleTurn,
 } from './openRouterService';
-import { isAbortError, throwIfAborted, type AiStreamCallbacks } from './streaming';
+import { extractThinkBlocks, isAbortError, throwIfAborted, type AiStreamCallbacks } from './streaming';
 import type { McpSession } from './mcpService';
 
 const DEFAULT_LOCAL_BASE_URL = 'http://localhost:11434/v1';
@@ -251,13 +252,18 @@ export async function listLocalModels(baseUrlRaw: string, apiKey?: string): Prom
   const { status, raw } = await requestLocal('GET', `${baseUrl}/models`, null, MODELS_TIMEOUT_MS, headers);
   if (status >= 400) throw new Error(`Local AI server returned HTTP ${status}`);
 
-  const data = JSON.parse(raw) as LocalModelsResponse;
-  if (data.error) throw new Error(data.error.message ?? 'Local AI server error');
+  const parsed = JSON.parse(raw) as LocalModelsResponse | Array<{ id?: string; name?: string; description?: string }>;
+  if (!Array.isArray(parsed) && parsed.error) throw new Error(parsed.error.message ?? 'Local AI server error');
 
-  return (data.data ?? [])
-    .map((m) => m.id?.trim() ?? '')
-    .filter((id) => id.length > 0 && !/embed|rerank/i.test(id))
-    .map((id): ListedModel => ({ value: id, label: id, supportsImages: localModelIdSupportsImages(id) }))
+  const rawList = Array.isArray(parsed) ? parsed : (parsed.data ?? []);
+  return rawList
+    .map((m) => {
+      const id = (m.id ?? (m as { name?: string }).name ?? '').trim();
+      const desc = (m as { description?: string }).description?.trim();
+      return { id, label: desc && id ? `${id} — ${desc}` : id };
+    })
+    .filter((m) => m.id.length > 0 && !/embed|rerank/i.test(m.id))
+    .map((m): ListedModel => ({ value: m.id, label: m.label, supportsImages: localModelIdSupportsImages(m.id) }))
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
@@ -514,7 +520,13 @@ export async function chatWithLocal(
   editorContext: AiEditorContext | null = null,
   callbacks: AiStreamCallbacks = {},
   mcpSession: McpSession | null = null,
-  providerOptions: { apiKey?: string; providerName?: string } = {},
+  providerOptions: {
+    apiKey?: string;
+    providerName?: string;
+    aiSearchConfig?: AgentAiSearchConfig;
+    settings?: AppSettings;
+    thinkingLevel?: AiThinkingLevel;
+  } = {},
 ): Promise<AiChatResult> {
   const providerName = providerOptions.providerName ?? 'Local AI';
   const authHeaders: Record<string, string> = providerOptions.apiKey
@@ -588,10 +600,11 @@ export async function chatWithLocal(
   let useTools = true;
   const conversation: LocalMessage[] = [{ role: 'system', content: buildSystemPrompt(true) }, ...history];
 
-  const runState = new AgentRunState(workspacePath);
+  const runState = new AgentRunState(workspacePath, providerOptions.aiSearchConfig, providerOptions.settings);
   const actions = runState.actions;
   const seenTextCalls = new Set<string>();
   const transcript: string[] = [];
+  const reasoningTranscript: string[] = [];
   const streaming = Boolean(callbacks.onDelta);
   const availableTools = [...LOCAL_TOOLS, ...(mcpSession?.openAiTools ?? [])];
 
@@ -677,6 +690,7 @@ export async function chatWithLocal(
           body,
           timeoutMs: CHAT_TIMEOUT_MS,
           transcript,
+          reasoningTranscript,
           callbacks: streamCallbacks,
         })) as LocalResponse;
       } catch (err) {
@@ -863,22 +877,43 @@ export async function chatWithLocal(
       heldToolJson = '';
     }
 
+    const reasoning = reasoningTranscript.join('').trim() || undefined;
     if (streamThisTurn) {
       const full = transcript.join('').trim();
-      if (full) return { text: full, actions: actions.length > 0 ? actions : undefined };
+      if (full) return { text: full, reasoning, actions: actions.length > 0 ? actions : undefined };
     } else if (typeof message.content === 'string' && message.content.trim()) {
-      return { text: message.content.trim(), actions: actions.length > 0 ? actions : undefined };
+      const extracted = extractThinkBlocks(message.content.trim());
+      const msgReasoning = (message as { reasoning_content?: string; reasoning?: string }).reasoning_content
+        || (message as { reasoning?: string }).reasoning
+        || '';
+      const combinedReasoning = [reasoning, msgReasoning, extracted.reasoning].filter(Boolean).join('\n\n') || undefined;
+      return {
+        text: extracted.text || message.content.trim(),
+        reasoning: combinedReasoning,
+        actions: actions.length > 0 ? actions : undefined,
+      };
     }
 
     if (actions.length > 0) return completedActionsFallback(actions);
-    return { error: 'The local model returned an empty response.' };
+    return { error: 'The local model returned an empty response.', reasoning };
   }
 
+  const reasoning = reasoningTranscript.join('').trim() || undefined;
   if (transcript.length > 0) {
-    return { text: transcript.join('').trim(), actions: actions.length > 0 ? actions : undefined };
+    return { text: transcript.join('').trim(), reasoning, actions: actions.length > 0 ? actions : undefined };
   }
   if (actions.length > 0) return completedActionsFallback(actions);
-  return { error: `Agent stopped after reaching maximum iterations (${MAX_ITERATIONS}).` };
+  return { error: `Agent stopped after reaching maximum iterations (${MAX_ITERATIONS}).`, reasoning };
+}
+
+function isKeylessCompatibleProvider(baseUrl: string, providerName?: string): boolean {
+  if (providerName === 'Pollinations AI') return true;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === 'text.pollinations.ai' || host === 'gen.pollinations.ai';
+  } catch {
+    return false;
+  }
 }
 
 export async function chatWithOpenAiCompatible(
@@ -891,8 +926,12 @@ export async function chatWithOpenAiCompatible(
   editorContext: AiEditorContext | null = null,
   callbacks: AiStreamCallbacks = {},
   mcpSession: McpSession | null = null,
+  aiSearchConfig?: AgentAiSearchConfig,
+  runtimeOptions?: { settings?: AppSettings; thinkingLevel?: AiThinkingLevel },
 ): Promise<AiChatResult> {
-  if (!apiKey.trim()) return { error: `No ${providerName} API key configured. Open Settings → AI and add your API key.` };
+  if (!apiKey.trim() && !isKeylessCompatibleProvider(baseUrl, providerName)) {
+    return { error: `No ${providerName} API key configured. Open Settings → AI and add your API key.` };
+  }
   try {
     validateHostedBaseUrl(baseUrl);
   } catch (error) {
@@ -906,14 +945,16 @@ export async function chatWithOpenAiCompatible(
     editorContext,
     callbacks,
     mcpSession,
-    { apiKey, providerName },
+    { apiKey: apiKey.trim() || undefined, providerName, aiSearchConfig, ...runtimeOptions },
   );
 }
 
 export async function listOpenAiCompatibleModels(baseUrl: string, apiKey: string): Promise<ListedModel[]> {
-  if (!apiKey.trim()) throw new Error('An API key is required to list models.');
+  if (!apiKey.trim() && !isKeylessCompatibleProvider(baseUrl)) {
+    throw new Error('An API key is required to list models.');
+  }
   validateHostedBaseUrl(baseUrl);
-  return listLocalModels(baseUrl, apiKey);
+  return listLocalModels(baseUrl, apiKey.trim() || undefined);
 }
 
 function validateHostedBaseUrl(baseUrl: string): void {

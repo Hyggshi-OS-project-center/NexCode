@@ -585,6 +585,63 @@ class NexusApp {
     window.addEventListener('blur', stopDragging);
   }
 
+  private getSecondarySidebarWidth(): number {
+    const shell = document.querySelector('.app-shell') as HTMLElement | null;
+    if (!shell) return 340;
+    const raw = getComputedStyle(shell).getPropertyValue('--sidebar-secondary-width').trim();
+    const parsed = parseFloat(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 340;
+  }
+
+  private setSecondarySidebarWidth(width: number): void {
+    const shell = document.querySelector('.app-shell') as HTMLElement | null;
+    if (!shell) return;
+    const maxWidth = Math.max(400, Math.floor(window.innerWidth * 0.7));
+    const clamped = Math.max(260, Math.min(maxWidth, Math.round(width)));
+    shell.style.setProperty('--sidebar-secondary-width', `${clamped}px`);
+    requestAnimationFrame(() => this.editor.layout());
+  }
+
+  private bindSecondarySidebarResizer(): void {
+    const resizer = document.getElementById('sidebar-secondary-resizer');
+    const shell = document.querySelector('.app-shell') as HTMLElement | null;
+    if (!resizer || !shell) return;
+
+    let dragging = false;
+    let lastX = 0;
+
+    const stopDragging = (): void => {
+      if (!dragging) return;
+      dragging = false;
+      resizer.classList.remove('dragging');
+      shell.classList.remove('is-resizing-secondary');
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+
+    resizer.addEventListener('mousedown', (e: MouseEvent) => {
+      if (!shell.classList.contains('sidebar-secondary-open')) return;
+      dragging = true;
+      lastX = e.clientX;
+      resizer.classList.add('dragging');
+      shell.classList.add('is-resizing-secondary');
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+      e.preventDefault();
+    });
+
+    document.addEventListener('mousemove', (e: MouseEvent) => {
+      if (!dragging) return;
+      // Moving mouse left increases the right sidebar width.
+      const nextWidth = this.getSecondarySidebarWidth() + (lastX - e.clientX);
+      lastX = e.clientX;
+      this.setSecondarySidebarWidth(nextWidth);
+    });
+
+    document.addEventListener('mouseup', stopDragging);
+    window.addEventListener('blur', stopDragging);
+  }
+
   private isLegacySplash2025Enabled(): boolean {
     try {
       return localStorage.getItem('nexcode.legacySplash2025') === '1';
@@ -865,6 +922,7 @@ class NexusApp {
       this.bindUI();
       this.bindTitlebarMenus();
       this.bindSidebarResizer();
+      this.bindSecondarySidebarResizer();
       this.syncSidebarResizer();
       this.bindContextMenus();
       this.bindCommandPalette();
@@ -943,13 +1001,9 @@ class NexusApp {
     // TerminalModule.toggle() syncs this button's active/aria-pressed state itself.
     document.getElementById('titlebar-btn-panel')?.addEventListener('click', () => this.terminal.toggle());
 
-    // Toggle Secondary Sidebar — an empty dockable panel on the right,
-    // mirroring VS Code's Secondary Side Bar. Nothing docks into it yet.
-    document.getElementById('titlebar-btn-sidebar-right')?.addEventListener('click', (event) => {
-      const shell = document.querySelector('.app-shell');
-      const isOpen = shell?.classList.toggle('sidebar-secondary-open') ?? false;
-      (event.currentTarget as HTMLElement).setAttribute('aria-pressed', String(isOpen));
-      requestAnimationFrame(() => this.editor.layout());
+    // Toggle Secondary Sidebar (hosts Chat AI).
+    document.getElementById('titlebar-btn-sidebar-right')?.addEventListener('click', () => {
+      void this.showSidebarPanel('chat');
     });
 
     // Back/Forward navigation buttons — open Tab Browser to navigate tabs

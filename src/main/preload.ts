@@ -164,6 +164,8 @@ const api: ElectronAPI = {
   listLocalModels: () => ipcRenderer.invoke('models:list-local') as Promise<{ value: string; label: string; supportsImages: boolean }[]>,
   listCompatibleModels: (provider) => ipcRenderer.invoke('models:list-compatible', provider) as Promise<{ value: string; label: string; supportsImages: boolean }[]>,
   setEditorContext: (ctx) => ipcRenderer.send('ai:set-editor-context', ctx),
+  listWorkspaceFiles: (workspacePath) =>
+    ipcRenderer.invoke('ai:listWorkspaceFiles', workspacePath) as Promise<{ files: string[]; folders: string[] }>,
   openAgent: () => ipcRenderer.send('agent:open'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   startUpdate: () => ipcRenderer.invoke('update:start'),

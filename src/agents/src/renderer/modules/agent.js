@@ -517,6 +517,18 @@ function addAction(action) {
             icon.textContent = '$';
             item.classList.add(action.command?.includes('failed') ? 'action-error' : 'action-success');
             break;
+        case 'ai_search':
+            icon.textContent = '?';
+            item.classList.add('action-success');
+            break;
+        case 'fetch_url':
+            icon.textContent = 'F';
+            item.classList.add('action-success');
+            break;
+        case 'generate_image':
+            icon.textContent = 'I';
+            item.classList.add('action-success');
+            break;
         default:
             icon.textContent = '*';
     }

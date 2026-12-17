@@ -50,7 +50,7 @@ export interface TerminalCreateOptions {
   cols?: number;
   rows?: number;
 }
-export type CompatibleAiProvider = 'openai' | 'deepseek' | 'groq' | 'nvidia' | 'custom';
+export type CompatibleAiProvider = 'openai' | 'deepseek' | 'groq' | 'nvidia' | 'pollinations' | 'custom';
 export type AiProvider = 'gemini' | 'openrouter' | 'claude' | 'local' | CompatibleAiProvider;
 
 export interface CompatibleAiProviderSettings {
@@ -68,6 +68,11 @@ export const COMPATIBLE_AI_PROVIDER_DEFAULTS: Record<CompatibleAiProvider, Compa
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     model: 'deepseek-ai/deepseek-v4-flash',
   },
+  pollinations: {
+    apiKey: '',
+    baseUrl: 'https://text.pollinations.ai/openai',
+    model: 'openai',
+  },
   custom: { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: '' },
 };
 
@@ -76,6 +81,7 @@ export const COMPATIBLE_AI_PROVIDER_LABELS: Record<CompatibleAiProvider, string>
   deepseek: 'DeepSeek',
   groq: 'Groq',
   nvidia: 'NVIDIA NIM',
+  pollinations: 'Pollinations AI',
   custom: 'Custom OpenAI-compatible',
 };
 
@@ -193,13 +199,38 @@ export interface AppSettings {
    * - 'auto'     — run commands automatically without asking
    */
   commandApproval: 'ask' | 'auto';
+  /** Enable AI web search and URL fetching tools for the AI agent (default true when undefined) */
+  aiSearchEnabled?: boolean;
+  /** Web search provider used by the ai_search tool (default 'duckduckgo') */
+  aiSearchProvider?: 'duckduckgo' | 'tavily' | 'serper';
+  /** Optional API key for Tavily or Serper AI search providers */
+  aiSearchApiKey?: string;
+  /** Thinking / reasoning effort level for supported AI models */
+  thinkingLevel?: AiThinkingLevel;
+  /** Image generation provider used by the generate_image tool */
+  imageProvider?: 'auto' | 'gemini' | 'openai' | 'openrouter' | 'pollinations';
+  /** Default aspect ratio / frame for AI image generation */
+  imageAspectRatio?: AiImageAspectRatio;
 }
 
-/** One turn in the Gemini chat history */
+export type AiThinkingLevel = 'off' | 'low' | 'medium' | 'high';
+
+export type AiImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9';
+
+export interface AiContextItem {
+  id: string;
+  kind: 'file' | 'folder' | 'active' | 'git';
+  label: string;
+  path?: string;
+}
+
+/** One turn in the AI chat history */
 export interface AiChatMessage {
   role: 'user' | 'model';
   text: string;
+  reasoning?: string;
   attachments?: AiChatAttachment[];
+  contextItems?: AiContextItem[];
 }
 
 export interface AiChatAttachment {
@@ -209,6 +240,9 @@ export interface AiChatAttachment {
   content?: string;
   dataUrl?: string;
   truncated?: boolean;
+  width?: number;
+  height?: number;
+  sizeBytes?: number;
 }
 
 export interface AiEditorContext {
@@ -236,7 +270,16 @@ export interface AiAgentSearchMatch {
 
 /** Tool action performed by the agent (for UI + editor sync) */
 export interface AiAgentAction {
-  type: 'write_file' | 'read_file' | 'run_command' | 'delete_file' | 'list_directory' | 'search_files';
+  type:
+    | 'write_file'
+    | 'read_file'
+    | 'run_command'
+    | 'delete_file'
+    | 'list_directory'
+    | 'search_files'
+    | 'ai_search'
+    | 'fetch_url'
+    | 'generate_image';
   /** Absolute path on disk */
   path?: string;
   command?: string;
@@ -251,10 +294,17 @@ export interface AiAgentAction {
   matches?: AiAgentSearchMatch[];
   /** Marks this action as a deletion so the UI routes approval to delete instead of write */
   isDelete?: boolean;
+  /** Generated image data URL (for generate_image actions) */
+  imageDataUrl?: string;
+  /** Generated image path on disk (for generate_image actions) */
+  imagePath?: string;
+  /** Prompt used for generate_image */
+  imagePrompt?: string;
 }
 
 export interface AiChatResult {
   text?: string;
+  reasoning?: string;
   error?: string;
   actions?: AiAgentAction[];
   /** True when the run was stopped by the user rather than finishing. */
@@ -279,10 +329,11 @@ export interface ChatConversationSummary {
   messageCount: number;
 }
 
-/** One text fragment pushed from main → renderer while a reply is generated. */
+/** One text or reasoning fragment pushed from main → renderer while a reply is generated. */
 export interface AiStreamDelta {
   requestId: string;
   text: string;
+  reasoning?: string;
 }
 
 /** A live agent-loop step (tool call, thinking) for the Process panel. */
@@ -365,6 +416,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reducedMotion: false,
   showHiddenFiles: false,
   commandApproval: 'ask',
+  aiSearchEnabled: true,
+  aiSearchProvider: 'duckduckgo',
+  aiSearchApiKey: '',
+  thinkingLevel: 'medium',
+  imageProvider: 'auto',
+  imageAspectRatio: '1:1',
 };
 
 export type IpcChannel =
@@ -434,6 +491,7 @@ export type IpcChannel =
   | 'models:list-claude'
   | 'models:list-local'
   | 'ai:set-editor-context'
+  | 'ai:listWorkspaceFiles'
 
 /** Paths to open from OS file association or second-instance launch */
 export interface OpenPathsPayload {
@@ -675,6 +733,8 @@ export interface ElectronAPI {
   listCompatibleModels: (provider: CompatibleAiProvider) => Promise<{ value: string; label: string; supportsImages: boolean }[]>;
   /** Send the current editor context to main so AI can access it. */
   setEditorContext: (ctx: AiEditorContext | null) => void;
+  /** List relative file & folder paths in the workspace for @ context autocomplete. */
+  listWorkspaceFiles?: (workspacePath: string) => Promise<{ files: string[]; folders: string[] }>;
   /** Run a .hosc file using child_process (hosc run) */
   runHosc: (filePath: string, cwd?: string, hoscExecutable?: string) => Promise<{ success: boolean; error?: string }>;
   /** Terminate the currently running hosc process */

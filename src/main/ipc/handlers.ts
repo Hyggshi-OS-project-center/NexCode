@@ -55,6 +55,7 @@ import {
   listOpenAiCompatibleModels,
 } from '../ai/localService';
 import { openMcpSession } from '../ai/mcpService';
+import { buildAiSearchConfig } from '../ai/agentTools';
 import { validateWrittenFile } from '../ai/agentWorkflow';
 import type { AiStreamCallbacks } from '../ai/streaming';
 import {
@@ -142,6 +143,8 @@ async function dispatchAiChat(
   callbacks: AiStreamCallbacks = {},
 ): Promise<AiChatResult> {
   const settings = getSettings();
+  const aiSearchConfig = buildAiSearchConfig(settings);
+  const runtimeOptions = { settings, thinkingLevel: settings.thinkingLevel ?? ('medium' as const) };
   const mcpSession = await openMcpSession(settings.mcpServersJson);
 
   try {
@@ -156,6 +159,8 @@ async function dispatchAiChat(
       undefined,
       callbacks,
       mcpSession,
+      aiSearchConfig,
+      runtimeOptions,
     );
   }
   if (settings.aiProvider === 'local') {
@@ -167,6 +172,7 @@ async function dispatchAiChat(
         editorContext,
         callbacks,
         mcpSession,
+        { aiSearchConfig, ...runtimeOptions },
       );
   }
   if (settings.aiProvider === 'claude') {
@@ -178,6 +184,8 @@ async function dispatchAiChat(
       editorContext,
       callbacks,
       mcpSession,
+      aiSearchConfig,
+      runtimeOptions,
     );
   }
   if (isCompatibleAiProvider(settings.aiProvider)) {
@@ -196,6 +204,8 @@ async function dispatchAiChat(
       editorContext,
       callbacks,
       mcpSession,
+      aiSearchConfig,
+      runtimeOptions,
     );
   }
   return await chatWithGemini(
@@ -206,6 +216,8 @@ async function dispatchAiChat(
     editorContext,
     callbacks,
     mcpSession,
+    aiSearchConfig,
+    runtimeOptions,
   );
   } finally {
     mcpSession?.close();
@@ -699,6 +711,7 @@ export function registerIpcHandlers(
           {
             signal: controller.signal,
             onDelta: (text) => send('ai:chat-delta', { requestId, text }),
+            onReasoningDelta: (reasoning) => send('ai:chat-delta', { requestId, text: '', reasoning }),
             onStatus: (status) => send('ai:chat-status', { requestId, ...status }),
           },
         );
@@ -716,6 +729,39 @@ export function registerIpcHandlers(
 
   safeIpc.on('ai:chat-cancel', (_e, requestId: string) => {
     activeAiRuns.get(requestId)?.abort();
+  });
+
+  safeIpc.handle('ai:listWorkspaceFiles', async (_e, workspacePath: string) => {
+    if (!workspacePath) return { files: [], folders: [] };
+    const ignored = new Set(['node_modules', '.git', 'dist', 'build', 'out', '.next', '.vite', 'coverage']);
+    const files: string[] = [];
+    const folders: string[] = [];
+    const MAX_ENTRIES = 1500;
+
+    async function walk(dir: string, relBase: string, depth: number): Promise<void> {
+      if (depth > 6 || files.length + folders.length >= MAX_ENTRIES) return;
+      let entries: import('fs').Dirent[];
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (files.length + folders.length >= MAX_ENTRIES) break;
+        if (ignored.has(entry.name)) continue;
+        const rel = relBase ? `${relBase}/${entry.name}` : entry.name;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          folders.push(rel);
+          await walk(full, rel, depth + 1);
+        } else if (entry.isFile()) {
+          files.push(rel);
+        }
+      }
+    }
+
+    await walk(workspacePath, '', 0);
+    return { files, folders };
   });
 
   // ── Chat history ──

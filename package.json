@@ -190,6 +190,7 @@
       ]
     },
     "deb": {
+      "compression": "xz",
       "packageCategory": "devel",
       "artifactName": "nexcode-ide-${version}-${arch}.${ext}",
       "fpm": [

@@ -56,12 +56,30 @@ jobs:
             dist/pack-out/*.rpm
           retention-days: 7
 
-      - name: Upload .deb only (for apt-repo publish step)
+      # The real .deb is ~100 MiB: too big for the apt-repo (gh-pages rejects
+      # files >= 100 MiB). Publish a tiny launcher .deb with the same name and
+      # version instead; its postinst downloads the real .deb from this tag's
+      # GitHub Release (uploaded by Release.yml) and verifies SHA256SUMS.txt.
+      - name: Build APT launcher packages
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          base="https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}"
+          mkdir -p apt-stubs
+          shopt -s nullglob
+          debs=(dist/pack-out/*.deb)
+          [ "${#debs[@]}" -gt 0 ] || { echo "no .deb built" >&2; exit 1; }
+          for deb in "${debs[@]}"; do
+            bash scripts/make-apt-stub.sh "$deb" apt-stubs "$base"
+          done
+          ls -la apt-stubs
+
+      - name: Upload launcher .deb only (for apt-repo publish step)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v7
         with:
           name: nexcode-deb-only
-          path: dist/pack-out/*.deb
+          path: apt-stubs/*.deb
           retention-days: 1
 
   # ============================================================

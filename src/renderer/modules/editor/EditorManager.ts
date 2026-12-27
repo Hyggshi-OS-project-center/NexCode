@@ -442,7 +442,7 @@ export class EditorManager {
     let instance = this.models.get(path);
     if (!instance) {
       const lang = getLanguageFromPath(path);
-      const uri = monaco.Uri.file(path);
+      const uri = path.startsWith('untitled:') ? monaco.Uri.parse(path) : monaco.Uri.file(path);
       let model = monaco.editor.getModel(uri);
       if (!model) {
         model = monaco.editor.createModel(content, lang, uri);
@@ -815,8 +815,46 @@ export class EditorManager {
     ed.focus();
   }
 
+  disposeFile(path: string): void {
+    const instance = this.models.get(path);
+    if (!instance) return;
+    if (this.activePath === path) {
+      this.activePath = null;
+      this.editor?.setModel(null);
+      if (this.splitActive) this.editorSecondary?.setModel(null);
+    }
+    this.models.delete(path);
+    this.suppressChangeFor.delete(path);
+    try {
+      instance.model.dispose();
+    } catch { /* ignore */ }
+  }
+
+  focus(): void {
+    this.getFocusedEditor()?.focus() ?? this.editor?.focus();
+  }
+
   getActiveModel(): monaco.editor.ITextModel | null {
     return this.getFocusedEditor()?.getModel() ?? this.editor?.getModel() ?? null;
+  }
+
+  getAvailableLanguages(): { id: string; label: string }[] {
+    return monaco.languages
+      .getLanguages()
+      .map((lang) => ({
+        id: lang.id,
+        label: lang.aliases?.[0] ?? lang.id,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  setActiveLanguage(languageId: string): boolean {
+    const model = this.getActiveModel();
+    if (!model) return false;
+    monaco.editor.setModelLanguage(model, languageId);
+    const pos = this.getFocusedEditor()?.getPosition() ?? this.editor?.getPosition();
+    this.onCursorChange?.(pos?.lineNumber ?? 1, pos?.column ?? 1, languageId);
+    return true;
   }
 
   getAiContext(): AiEditorContext {

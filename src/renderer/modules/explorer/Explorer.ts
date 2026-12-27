@@ -114,6 +114,47 @@ export class Explorer {
     await this.render();
   }
 
+  /** Re-render cached explorer rows when the active file icon theme changes. */
+  refreshIcons(): void {
+    if (this.rootPath) void this.render();
+  }
+
+  /** Expand ancestor directories inside the workspace and scroll to targetPath. */
+  async revealPath(targetPath: string): Promise<boolean> {
+    if (!this.rootPath) return false;
+    const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+    const rootNorm = norm(this.rootPath);
+    const targetNorm = norm(targetPath);
+    if (targetNorm !== rootNorm && !targetNorm.startsWith(`${rootNorm}/`)) {
+      return false;
+    }
+
+    const sep = this.rootPath.includes('\\') ? '\\' : '/';
+    const rel = targetNorm.slice(rootNorm.length).replace(/^\/+/, '');
+    const parts = rel ? rel.split('/') : [];
+
+    this.expanded.add(this.rootPath);
+    await this.ensureChildren(this.rootPath);
+
+    let current = this.rootPath;
+    for (let i = 0; i < parts.length - 1; i++) {
+      current = `${current}${current.endsWith(sep) ? '' : sep}${parts[i]}`;
+      this.expanded.add(current);
+      await this.ensureChildren(current);
+    }
+
+    this.selectedPath = targetPath;
+    await this.render();
+
+    const row = Array.from(this.treeEl.querySelectorAll<HTMLElement>('.tree-item'))
+      .find((el) => norm(el.dataset.path ?? '') === targetNorm);
+    if (row) {
+      row.scrollIntoView({ block: 'nearest' });
+      return true;
+    }
+    return false;
+  }
+
   async refreshGitDecorations(): Promise<void> {
     await this.loadGitStatus();
     await this.render();

@@ -39,6 +39,8 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('extensions:install', sourcePath) as Promise<string>,
   downloadMarketplaceExtension: (downloadUrl: string, fileName: string) =>
     ipcRenderer.invoke('extensions:downloadAndInstall', downloadUrl, fileName) as Promise<string>,
+  uninstallExtensionFile: (extensionPath: string, workspacePath?: string) =>
+    ipcRenderer.invoke('extensions:uninstall', extensionPath, workspacePath) as Promise<void>,
 
   saveFile: (defaultPath?: string) => ipcRenderer.invoke('dialog:saveFile', defaultPath),
   readDir: (dirPath, options) => ipcRenderer.invoke('fs:readDir', dirPath, options),

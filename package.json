@@ -1,7 +1,7 @@
 {
   "name": "NexCode-ide",
   "productName": "NexCode IDE",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "NexCode IDE — desktop code editor",
   "main": "dist/main/main.js",
   "author": {

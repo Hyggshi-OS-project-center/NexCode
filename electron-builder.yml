@@ -40,13 +40,13 @@ win:
         - ia32
 
 portable:
-  artifactName: "${productName}-${version}-portable.${ext}"
+  artifactName: "NexCode.IDE-${version}-portable-${arch}.${ext}"
 
 nsis:
   oneClick: false
   perMachine: true
   allowToChangeInstallationDirectory: true
-  artifactName: "${productName}-${version}-setup.${ext}"
+  artifactName: "NexCode.IDE-${version}-Setup-${arch}.${ext}"
   shortcutName: NexCode IDE
   installerIcon: icon.ico
   uninstallerIcon: icon.ico
@@ -65,14 +65,17 @@ linux:
       arch:
         - x64
         - arm64
+        - armv7l
     - target: deb
       arch:
         - x64
         - arm64
+        - armv7l
     - target: rpm
       arch:
         - x64
         - arm64
+        - armv7l
     - target: tar.gz
       arch:
         - x64

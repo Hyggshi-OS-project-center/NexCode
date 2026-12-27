@@ -88,7 +88,20 @@ const EDITOR_FONT_OPTIONS = [
   { value: '"Courier New", Courier, monospace', label: 'Courier New' },
 ] as const;
 
-type SettingsCategory = 'appearance' | 'editor' | 'cursor-scroll' | 'ai' | 'terminal' | 'advanced';
+type SettingsCategory = 'appearance' | 'editor' | 'cursor-scroll' | 'ai' | 'terminal' | 'extensions' | 'advanced';
+
+export interface InstalledExtensionSummary {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  author?: string;
+  iconUrl: string | null;
+  path: string;
+  paths: string[];
+  scope: 'global' | 'workspace';
+  iconThemeCount: number;
+}
 
 const CATEGORIES: { id: SettingsCategory; label: string }[] = [
   { id: 'appearance', label: 'Appearance' },
@@ -96,6 +109,7 @@ const CATEGORIES: { id: SettingsCategory; label: string }[] = [
   { id: 'cursor-scroll', label: 'Cursor & Scroll' },
   { id: 'ai', label: 'AI' },
   { id: 'terminal', label: 'Terminal' },
+  { id: 'extensions', label: 'Extensions' },
   { id: 'advanced', label: 'Advanced' },
 ];
 
@@ -104,6 +118,12 @@ export class SettingsPanel {
   private onChange: SettingsChangeHandler;
   private current: AppSettings;
   private activeCategory: SettingsCategory = 'appearance';
+  private iconThemes: { id: string; label: string }[] = [];
+  private installedExtensions: InstalledExtensionSummary[] = [];
+  private onUninstallExtension?: (extension: InstalledExtensionSummary) => Promise<void>;
+  private pendingUninstallId: string | null = null;
+  private removingExtensionId: string | null = null;
+  private extensionFeedback: { kind: 'error' | 'success'; text: string } | null = null;
   private geminiModelsCache: { value: string; label: string; supportsImages: boolean }[] | null = null;
   private localModelsCache: { value: string; label: string; supportsImages: boolean }[] = [];
   private compatibleModelsCache: { value: string; label: string; supportsImages: boolean }[] = [];
@@ -112,6 +132,24 @@ export class SettingsPanel {
     this.container = document.getElementById(containerId)!;
     this.onChange = onChange;
     this.current = initial;
+  }
+
+  setIconThemes(themes: { id: string; label: string }[]): void {
+    this.iconThemes = themes;
+    if (this.activeCategory === 'appearance' && this.container.childElementCount > 0) {
+      this.render();
+    }
+  }
+
+  setInstalledExtensions(extensions: InstalledExtensionSummary[]): void {
+    this.installedExtensions = extensions;
+    if (this.activeCategory === 'extensions' && this.container.childElementCount > 0) {
+      this.render();
+    }
+  }
+
+  setUninstallExtensionHandler(handler: (extension: InstalledExtensionSummary) => Promise<void>): void {
+    this.onUninstallExtension = handler;
   }
 
   update(settings: AppSettings): void {
@@ -168,18 +206,83 @@ export class SettingsPanel {
       case 'cursor-scroll': return this.renderCursorScroll(s);
       case 'ai':         return this.renderAI(s);
       case 'terminal':   return this.renderTerminal(s);
+      case 'extensions': return this.renderExtensions();
       case 'advanced':   return this.renderAdvanced(s);
       default:           return '';
     }
   }
 
   // ── Appearance ─────────────────────────────────────────────────────────────
+  private renderExtensions(): string {
+    const feedbackHtml = this.extensionFeedback
+      ? `<div class="stab-ext-feedback stab-ext-feedback-${this.extensionFeedback.kind}" role="alert">${this.escapeAttr(this.extensionFeedback.text)}</div>`
+      : '';
+
+    if (this.installedExtensions.length === 0) {
+      return `
+        <h2 class="stab-section-title">Extensions</h2>
+        ${feedbackHtml}
+        <p class="stab-hint">No extensions are currently installed. Install a <code>.vsix</code> or <code>.hsixet</code> package from the Extensions panel.</p>
+      `;
+    }
+
+    const items = this.installedExtensions.map((ext) => {
+      const iconHtml = ext.iconUrl
+        ? `<img class="stab-ext-icon" src="${this.escapeAttr(ext.iconUrl)}" alt="" />`
+        : `<span class="stab-ext-icon stab-ext-icon-fallback" aria-hidden="true">◇</span>`;
+      const badges = [
+        `<span class="stab-ext-badge">${ext.scope === 'workspace' ? 'Workspace' : 'Global'}</span>`,
+        ext.iconThemeCount > 0 ? `<span class="stab-ext-badge">Icon Theme</span>` : '',
+        ext.paths.length > 1 ? `<span class="stab-ext-badge">${ext.paths.length} copies</span>` : '',
+      ].filter(Boolean).join('');
+      const meta = [ext.id, `v${ext.version}`, ext.author ?? ''].filter(Boolean).join(' · ');
+
+      const isConfirming = this.pendingUninstallId === ext.id;
+      const isRemoving = this.removingExtensionId === ext.id;
+      const actionsHtml = isRemoving
+        ? `<button type="button" class="stab-btn" disabled>Removing…</button>`
+        : isConfirming
+          ? `
+            <div class="stab-ext-actions">
+              <button type="button" class="stab-btn stab-btn-danger-solid" data-action="confirm-uninstall-ext" data-ext-id="${this.escapeAttr(ext.id)}">Confirm</button>
+              <button type="button" class="stab-btn" data-action="cancel-uninstall-ext" data-ext-id="${this.escapeAttr(ext.id)}">Cancel</button>
+            </div>
+          `
+          : `<button type="button" class="stab-btn stab-btn-danger" data-action="uninstall-ext" data-ext-id="${this.escapeAttr(ext.id)}">Uninstall</button>`;
+
+      return `
+        <div class="stab-ext-item" data-ext-id="${this.escapeAttr(ext.id)}">
+          ${iconHtml}
+          <div class="stab-ext-info">
+            <div class="stab-ext-header">
+              <strong class="stab-ext-name">${this.escapeAttr(ext.name)}</strong>
+              ${badges}
+            </div>
+            <div class="stab-ext-meta">${this.escapeAttr(meta)}</div>
+            ${ext.description ? `<div class="stab-ext-desc">${this.escapeAttr(ext.description)}</div>` : ''}
+          </div>
+          ${actionsHtml}
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <h2 class="stab-section-title">Extensions</h2>
+      <p class="stab-hint">Manage and uninstall installed <code>.vsix</code> and <code>.hsixet</code> extensions. Removing an extension deletes its package file(s) and unloads its commands, theme, and icon themes.</p>
+      ${feedbackHtml}
+      <div class="stab-ext-list">${items}</div>
+    `;
+  }
+
   private renderAppearance(s: AppSettings): string {
     return `
       <h2 class="stab-section-title">Appearance</h2>
       ${this.row('Theme', `
         <select id="set-theme">${this.renderThemeOptions(s.theme)}</select>
       `)}
+      ${this.row('File Icon Theme', `
+        <select id="set-iconTheme">${this.renderIconThemeOptions(s.iconTheme ?? 'default')}</select>
+      `, 'Choose icons for files and folders. Install .vsix or .hsixet icon themes to add more.')}
       <div class="stab-divider"></div>
       <h3 class="stab-subsection-title">Font</h3>
       ${this.row('Editor Font', `
@@ -527,6 +630,7 @@ export class SettingsPanel {
   private bindControls(s: AppSettings): void {
     // Appearance
     this.bind('set-theme', 'change', el => this.patch({ theme: (el as HTMLSelectElement).value as AppTheme }));
+    this.bind('set-iconTheme', 'change', el => this.patch({ iconTheme: (el as HTMLSelectElement).value }));
     this.bind('set-fontFamily', 'change', el => this.patch({ fontFamily: (el as HTMLSelectElement).value }));
     this.bind('set-editorFontFamily', 'change', el => this.patch({ editorFontFamily: (el as HTMLSelectElement).value }));
     const customFont = this.container.querySelector<HTMLInputElement>('#set-customFontFamily');
@@ -624,6 +728,60 @@ export class SettingsPanel {
     // Terminal
     this.bind('set-terminalShell', 'change', el => this.patch({ terminalShell: (el as HTMLSelectElement).value as AppSettings['terminalShell'] }));
     this.bind('set-terminalFont', 'change', el => this.patch({ terminalFontSize: Number((el as HTMLInputElement).value) }));
+
+    // Extensions
+    this.container.querySelectorAll<HTMLImageElement>('.stab-ext-icon').forEach((img) => {
+      img.addEventListener('error', () => {
+        const fallback = document.createElement('span');
+        fallback.className = 'stab-ext-icon stab-ext-icon-fallback';
+        fallback.setAttribute('aria-hidden', 'true');
+        fallback.textContent = '◇';
+        img.replaceWith(fallback);
+      }, { once: true });
+    });
+    this.container.querySelectorAll<HTMLButtonElement>('[data-action="uninstall-ext"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const extId = btn.dataset.extId;
+        if (!extId) return;
+        this.extensionFeedback = null;
+        this.pendingUninstallId = extId;
+        this.render();
+      });
+    });
+    this.container.querySelectorAll<HTMLButtonElement>('[data-action="cancel-uninstall-ext"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.pendingUninstallId = null;
+        this.render();
+      });
+    });
+    this.container.querySelectorAll<HTMLButtonElement>('[data-action="confirm-uninstall-ext"]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const extId = btn.dataset.extId;
+        const ext = this.installedExtensions.find((item) => item.id === extId);
+        if (!ext || !this.onUninstallExtension) return;
+        this.pendingUninstallId = null;
+        this.removingExtensionId = ext.id;
+        this.extensionFeedback = null;
+        this.render();
+        try {
+          await this.onUninstallExtension(ext);
+          this.extensionFeedback = {
+            kind: 'success',
+            text: `Uninstalled "${ext.name}" (${ext.paths.length > 1 ? `${ext.paths.length} files removed` : 'removed'}).`,
+          };
+        } catch (err) {
+          this.extensionFeedback = {
+            kind: 'error',
+            text: `Failed to uninstall "${ext.name}": ${err instanceof Error ? err.message : String(err)}`,
+          };
+        } finally {
+          this.removingExtensionId = null;
+          if (this.activeCategory === 'extensions') {
+            this.render();
+          }
+        }
+      });
+    });
 
     // Advanced
     this.bind('set-updateChannel', 'change', el => {
@@ -839,6 +997,18 @@ export class SettingsPanel {
 
   private renderThemeOptions(selected: AppTheme): string {
     return THEME_OPTIONS.map(o => `<option value="${o.value}" ${o.value === selected ? 'selected' : ''}>${this.escapeAttr(o.label)}</option>`).join('');
+  }
+
+  private renderIconThemeOptions(selected: string): string {
+    const options = [
+      { id: 'default', label: 'NexCode Default' },
+      ...this.iconThemes,
+    ];
+    const hasSelected = options.some(o => o.id === selected);
+    const extra = hasSelected
+      ? ''
+      : `<option value="${this.escapeAttr(selected)}" selected>${this.escapeAttr(selected)} (not installed)</option>`;
+    return extra + options.map(o => `<option value="${this.escapeAttr(o.id)}" ${o.id === selected ? 'selected' : ''}>${this.escapeAttr(o.label)}</option>`).join('');
   }
 
   private renderEditorFontOptions(selected: string): string {

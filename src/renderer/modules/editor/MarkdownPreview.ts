@@ -26,6 +26,8 @@
  *    converted to <img>/<a> tags before the block is emitted.
  */
 
+import { bytesToDataUrl, getImageMimeType } from '../../../shared/vsix';
+
 export class MarkdownPreview {
   private container: HTMLElement;
   private editorSplitRoot: HTMLElement | null;
@@ -33,6 +35,8 @@ export class MarkdownPreview {
   private bodyEl: HTMLElement;
   private titleEl: HTMLElement;
   private visible = false;
+  private baseFilePath: string | null = null;
+  private renderGeneration = 0;
   private onHideCallback?: () => void;
 
   /** document-level mouse listeners attached per image; cleared on each update() */
@@ -106,14 +110,24 @@ export class MarkdownPreview {
     this.onHideCallback = cb;
   }
 
+  /** Set the backing file path so relative images resolve against its folder. */
+  setBaseFile(filePath: string | null): void {
+    this.baseFilePath = filePath;
+  }
+
   /** Render markdown text into the preview panel. */
-  update(markdown: string): void {
+  update(markdown: string, filePath?: string | null): void {
+    if (filePath !== undefined) {
+      this.baseFilePath = filePath;
+    }
+    const generation = ++this.renderGeneration;
+
     // Remove document-level listeners from previous render to avoid leaks
     this.imageCleanups.forEach(fn => fn());
     this.imageCleanups = [];
 
     this.bodyEl.innerHTML = renderMarkdown(markdown);
-    this.initImages();
+    this.initImages(generation);
     void this.renderMermaid();
   }
 
@@ -122,7 +136,7 @@ export class MarkdownPreview {
     this.titleEl.textContent = `Preview ${filename}`;
   }
 
-  show(markdown?: string, filename?: string): void {
+  show(markdown?: string, filename?: string, filePath?: string | null): void {
     this.panel.classList.remove('hidden');
     this.visible = true;
 
@@ -130,6 +144,7 @@ export class MarkdownPreview {
     if (this.editorSplitRoot) this.editorSplitRoot.classList.add('hidden');
     this.container.classList.add('md-preview-active');
 
+    if (filePath !== undefined) this.baseFilePath = filePath;
     if (filename) this.setTitle(filename);
     if (markdown !== undefined) this.update(markdown);
     // Scroll back to top on new file
@@ -149,9 +164,9 @@ export class MarkdownPreview {
     document.getElementById('btn-md-preview')?.classList.remove('active');
   }
 
-  toggle(markdown?: string, filename?: string): void {
+  toggle(markdown?: string, filename?: string, filePath?: string | null): void {
     if (this.visible) this.hide();
-    else this.show(markdown, filename);
+    else this.show(markdown, filename, filePath);
   }
 
   isVisible(): boolean {
@@ -162,7 +177,7 @@ export class MarkdownPreview {
   // Image interactivity — zoom / pan / click-to-open
   // ---------------------------------------------------------------------------
 
-  private initImages(): void {
+  private initImages(generation: number): void {
     const imgs = this.bodyEl.querySelectorAll<HTMLImageElement>('img.md-img, .md-preview-body img');
 
     imgs.forEach(img => {
@@ -178,17 +193,13 @@ export class MarkdownPreview {
       }
 
       const container = img.parentElement as HTMLElement;
+      const localSrc = img.getAttribute('data-md-local-src');
 
-      // ── Broken-image fallback ────────────────────────────────────────────
-      // If the image fails to load (CORS, CSP, network), replace it with a
-      // styled chip that shows the alt text and a retry button.
-      img.addEventListener('error', () => {
+      const showBrokenFallback = (retryFn: () => void) => {
         if (container.classList.contains('md-img-error')) return;
         container.classList.add('md-img-error');
 
-        const alt = img.alt || img.src.split('/').pop() || 'image';
-        const src = img.src;
-
+        const alt = img.alt || (localSrc ?? img.src).split('/').pop() || 'image';
         const fallback = document.createElement('span');
         fallback.className = 'md-img-fallback';
         fallback.innerHTML =
@@ -201,14 +212,52 @@ export class MarkdownPreview {
         fallback.querySelector('.md-img-fallback-retry')?.addEventListener('click', (e) => {
           e.stopPropagation();
           container.classList.remove('md-img-error');
-          img.src = src.includes('?') ? `${src}&_t=${Date.now()}` : `${src}?_t=${Date.now()}`;
           fallback.remove();
           img.style.display = '';
+          retryFn();
         });
 
         img.style.display = 'none';
         container.appendChild(fallback);
+      };
+
+      const loadLocalImage = async () => {
+        if (!localSrc) return;
+        const resolved = resolveLocalMarkdownPath(this.baseFilePath, localSrc);
+        if (!resolved || !window.electronAPI?.readFileBinary) {
+          showBrokenFallback(() => void loadLocalImage());
+          return;
+        }
+        try {
+          const bytes = await window.electronAPI.readFileBinary(resolved);
+          if (generation !== this.renderGeneration) return;
+          const mime = getImageMimeType(resolved) ?? 'application/octet-stream';
+          img.removeAttribute('crossorigin');
+          img.src = bytesToDataUrl(bytes, mime);
+        } catch {
+          if (generation !== this.renderGeneration) return;
+          showBrokenFallback(() => void loadLocalImage());
+        }
+      };
+
+      // ── Broken-image fallback ────────────────────────────────────────────
+      // If the image fails to load (CORS, CSP, network), replace it with a
+      // styled chip that shows the alt text and a retry button.
+      img.addEventListener('error', () => {
+        if (localSrc && !img.getAttribute('src')) return;
+        const currentSrc = img.src;
+        showBrokenFallback(() => {
+          if (localSrc) {
+            void loadLocalImage();
+          } else {
+            img.src = currentSrc.includes('?') ? `${currentSrc}&_t=${Date.now()}` : `${currentSrc}?_t=${Date.now()}`;
+          }
+        });
       }, { once: false });
+
+      if (localSrc) {
+        void loadLocalImage();
+      }
 
       // Per-image state
       let scale = 1;
@@ -401,6 +450,61 @@ const HTML_BLOCK_TAGS = new Set([
 
 const VOID_TAGS = new Set(['img', 'br', 'hr']);
 
+function isLocalImageSrc(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (/^(https?:|data:|blob:|mailto:|#)/i.test(trimmed)) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return false;
+  return true;
+}
+
+function resolveLocalMarkdownPath(baseFilePath: string | null, rawSrc: string): string | null {
+  if (!baseFilePath || baseFilePath.startsWith('untitled:')) return null;
+  let cleaned = rawSrc.trim().split(/[?#]/)[0] ?? '';
+  if (!cleaned) return null;
+  try {
+    cleaned = decodeURIComponent(cleaned);
+  } catch {
+    /* keep raw string if percent-encoding is malformed */
+  }
+  const normalizedBase = baseFilePath.replace(/\\/g, '/');
+  const lastSlash = normalizedBase.lastIndexOf('/');
+  const baseDir = lastSlash >= 0 ? normalizedBase.slice(0, lastSlash) : '';
+
+  const isWinAbs = /^[a-zA-Z]:\//.test(cleaned.replace(/\\/g, '/'));
+  const rel = cleaned.replace(/\\/g, '/');
+  if (isWinAbs || rel.startsWith('/')) {
+    return rel;
+  }
+
+  const baseParts = baseDir.split('/').filter((seg, idx) => seg !== '' || idx === 0);
+  const relParts = rel.split('/');
+  const combined = [...baseParts];
+  for (const seg of relParts) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (combined.length > 1 || (combined.length === 1 && combined[0] !== '')) {
+        combined.pop();
+      }
+    } else {
+      combined.push(seg);
+    }
+  }
+  const joined = combined.join('/');
+  return normalizedBase.startsWith('/') && !joined.startsWith('/') ? `/${joined}` : joined;
+}
+
+function buildImgTag(rawUrl: string, alt: string, title: string | undefined, escapeFn: (s: string) => string): string {
+  const titleAttr = title ? ` title="${escapeFn(title)}"` : '';
+  if (isLocalImageSrc(rawUrl)) {
+    return `<img data-md-local-src="${escapeFn(rawUrl)}" alt="${escapeFn(alt)}"${titleAttr} class="md-img" />`;
+  }
+  return (
+    `<img src="${escapeFn(rawUrl.replace(/ /g, '%20'))}" alt="${escapeFn(alt)}"${titleAttr}` +
+    ` class="md-img" referrerpolicy="no-referrer" crossorigin="anonymous" />`
+  );
+}
+
 /**
  * Converts markdown image/link syntax that appears *inside* a raw HTML block
  * into HTML, without escaping the surrounding HTML itself. This lets things
@@ -412,10 +516,7 @@ function renderMarkdownInsideHtml(html: string): string {
   let result = html.replace(
     /\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)\]\(([^)]+)\)/g,
     (_m, alt: string, imgUrl: string, title: string | undefined, linkUrl: string) => {
-      const img =
-        `<img src="${escapeAttr(imgUrl.replace(/ /g, '%20'))}" alt="${escapeAttr(alt)}"` +
-        `${title ? ` title="${escapeAttr(title)}"` : ''}` +
-        ` class="md-img" referrerpolicy="no-referrer" crossorigin="anonymous" />`;
+      const img = buildImgTag(imgUrl, alt, title, escapeAttr);
       return `<a href="${escapeAttr(sanitizeUrl(linkUrl))}" target="_blank" rel="noopener">${img}</a>`;
     }
   );
@@ -424,9 +525,16 @@ function renderMarkdownInsideHtml(html: string): string {
   result = result.replace(
     /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g,
     (_m, alt: string, url: string, title: string | undefined) =>
-      `<img src="${escapeAttr(url.replace(/ /g, '%20'))}" alt="${escapeAttr(alt)}"` +
-      `${title ? ` title="${escapeAttr(title)}"` : ''}` +
-      ` class="md-img" referrerpolicy="no-referrer" crossorigin="anonymous" />`
+      buildImgTag(url, alt, title, escapeAttr)
+  );
+
+  // Raw HTML <img src="./local.png" ...> — defer local images so they don't 404
+  result = result.replace(
+    /(<img\b[^>]*?)\bsrc=(["'])([^"']+)\2/gi,
+    (fullMatch, beforeSrc: string, quote: string, rawSrc: string) => {
+      if (!isLocalImageSrc(rawSrc)) return fullMatch;
+      return `${beforeSrc}data-md-local-src=${quote}${rawSrc}${quote}`;
+    }
   );
 
   // Plain links: [text](url)  (only outside already-built <a> tags above)
@@ -488,11 +596,7 @@ function renderInline(text: string): string {
     /!\[([^\]]*)\]\(([^)]+?)(?:\s+"([^"]*)")?\)/g,
     (_m: string, alt: string, url: string, title: string | undefined) => {
       const idx = placeholders.length;
-      placeholders.push(
-        `<img src="${escapeHtml(url.replace(/ /g, '%20'))}" alt="${escapeHtml(alt)}"` +
-        `${title ? ` title="${escapeHtml(title)}"` : ''}` +
-        ` class="md-img" referrerpolicy="no-referrer" crossorigin="anonymous" />`
-      );
+      placeholders.push(buildImgTag(url, alt, title, escapeHtml));
       return `\x00IMG${idx}\x00`;
     }
   );
@@ -628,6 +732,22 @@ function consumeHtmlBlock(
   return { html: collected.join('\n'), nextIdx: i };
 }
 
+// GitHub-style alerts: > [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION]
+type AlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution';
+
+const alertIcon = (glyph: string): string =>
+  `<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">` +
+  `<circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/>` +
+  `<text x="8" y="11.5" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">${glyph}</text></svg>`;
+
+const ALERT_META: Record<AlertKind, { label: string; icon: string }> = {
+  note: { label: 'Note', icon: alertIcon('i') },
+  tip: { label: 'Tip', icon: alertIcon('?') },
+  important: { label: 'Important', icon: alertIcon('!') },
+  warning: { label: 'Warning', icon: alertIcon('!') },
+  caution: { label: 'Caution', icon: alertIcon('×') },
+};
+
 export function renderMarkdown(md: string): string {
   const lines = md.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const out: string[] = [];
@@ -692,14 +812,27 @@ export function renderMarkdown(md: string): string {
       continue;
     }
 
-    // ── Blockquote ──────────────────────────────────────────────────────────
+    // ── Blockquote & GitHub Alerts ([!NOTE], [!TIP], [!IMPORTANT], …) ──────
     if (/^>\s?/.test(line)) {
       const bqLines: string[] = [];
       while (i < lines.length && /^>\s?/.test(lines[i])) {
         bqLines.push(lines[i].replace(/^>\s?/, ''));
         i++;
       }
-      out.push(`<blockquote>${renderMarkdown(bqLines.join('\n'))}</blockquote>`);
+      const alertMatch = bqLines[0]?.trim().match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i);
+      if (alertMatch) {
+        const kind = alertMatch[1].toLowerCase() as AlertKind;
+        const meta = ALERT_META[kind];
+        const bodyMd = bqLines.slice(1).join('\n').trim();
+        const bodyHtml = bodyMd ? `<div class="md-alert-body">${renderMarkdown(bodyMd)}</div>` : '';
+        out.push(
+          `<div class="md-alert md-alert-${kind}" role="note">` +
+          `<div class="md-alert-title">${meta.icon}<span>${meta.label}</span></div>` +
+          `${bodyHtml}</div>`
+        );
+      } else {
+        out.push(`<blockquote>${renderMarkdown(bqLines.join('\n'))}</blockquote>`);
+      }
       continue;
     }
 

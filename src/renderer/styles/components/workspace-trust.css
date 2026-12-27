@@ -121,7 +121,16 @@
 }
 
 .workspace-trust-checkbox-row input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
   cursor: pointer;
+  accent-color: var(--accent-primary, #3794ff);
+  color-scheme: dark;
+}
+
+[data-theme="light"] .workspace-trust-checkbox-row input {
+  color-scheme: light;
 }
 
 .workspace-trust-checkbox-row code {

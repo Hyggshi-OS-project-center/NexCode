@@ -57,7 +57,7 @@ export class RenameService {
       {
         label: 'Rename',
         // This action should start the inline rename UI
-        action: () => this.startInlineRename(path),
+        action: () => this.startInlineRename(path)(),
       },
       { separator: true },
       { label: 'Close', action: () => this.deps.closeTab(path) },

@@ -3,70 +3,107 @@
  */
 export const WELCOME_TAB_PATH = 'nexcode://welcome';
 
+export interface WelcomeScreenHandlers {
+  onShowCommands: () => void;
+  onToggleTerminal: () => void;
+  onStartDebugging: () => void;
+  onNewFile: () => void;
+}
+
 export class WelcomeScreen {
   private container: HTMLElement;
-  private onOpenFolder: () => void;
-  private onOpenFile: () => void;
-  private onNewFile: () => void;
-  private onAIAgent: () => void;
+  private onShowCommands: () => void;
   private onToggleTerminal: () => void;
+  private onStartDebugging: () => void;
+  private onNewFile: () => void;
 
-  constructor(
-    containerId: string,
-    handlers: {
-      onOpenFolder: () => void;
-      onOpenFile: () => void;
-      onNewFile: () => void;
-      onAIAgent: () => void;
-      onToggleTerminal: () => void;
-    },
-  ) {
+  constructor(containerId: string, handlers: WelcomeScreenHandlers) {
     this.container = document.getElementById(containerId)!;
-    this.onOpenFolder = handlers.onOpenFolder;
-    this.onOpenFile = handlers.onOpenFile;
-    this.onNewFile = handlers.onNewFile;
-    this.onAIAgent = handlers.onAIAgent;
+    this.onShowCommands = handlers.onShowCommands;
     this.onToggleTerminal = handlers.onToggleTerminal;
+    this.onStartDebugging = handlers.onStartDebugging;
+    this.onNewFile = handlers.onNewFile;
     this.render();
+    this.container.addEventListener('dblclick', (event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.welcome-command-row')) return;
+      this.onNewFile();
+    });
   }
 
   private render(): void {
     this.container.innerHTML = `
       <div class="welcome-content">
         <div class="welcome-logo" aria-hidden="true">
-          <svg viewBox="0 0 48 48" width="48" height="48"><path fill="currentColor" d="M24 4l18 10.5v19L24 44 6 33.5v-19L24 4z"/></svg>
+          <svg viewBox="0 0 256 256" width="192" height="192" fill="none">
+            <defs>
+              <linearGradient id="nexcode-welcome-bg" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#1d3544"/>
+                <stop offset="50%" stop-color="#282b47"/>
+                <stop offset="100%" stop-color="#2b2042"/>
+              </linearGradient>
+              <linearGradient id="nexcode-welcome-outer" x1="72" y1="52" x2="184" y2="204" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#388bfd" stop-opacity="0.72"/>
+                <stop offset="100%" stop-color="#2457a6" stop-opacity="0.62"/>
+              </linearGradient>
+              <linearGradient id="nexcode-welcome-inner" x1="92" y1="80" x2="164" y2="176" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#58a6ff" stop-opacity="0.58"/>
+                <stop offset="100%" stop-color="#3b7cd4" stop-opacity="0.45"/>
+              </linearGradient>
+            </defs>
+            <rect width="256" height="256" rx="54" fill="url(#nexcode-welcome-bg)"/>
+            <path fill="url(#nexcode-welcome-outer)" d="M128 46 L194 128 L128 210 L62 128 Z"/>
+            <path fill="url(#nexcode-welcome-inner)" d="M128 76 L166 128 L128 180 L90 128 Z"/>
+          </svg>
         </div>
-        <h1>NexCode IDE</h1>
-        <p>A world-class code editor at its core, enhanced with integrated tools and AI-ready workflows.</p>
-        <div class="welcome-actions">
-          <button class="welcome-btn primary" data-action="folder">Open Folder</button>
-          <button class="welcome-btn" data-action="file">Open File</button>
-          <button class="welcome-btn" data-action="new">New File</button>
-          <button class="welcome-btn" data-action="agent">AI Agent</button>
-          <button class="welcome-btn" data-action="terminal">Toggle Terminal</button>
+
+        <div class="welcome-command-list" role="list">
+          <button type="button" class="welcome-command-row" data-action="commands">
+            <span class="welcome-command-left">
+              <svg class="welcome-command-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2.5 4h11M2.5 8h8M2.5 12h6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+              </svg>
+              <span class="welcome-command-label">Show All Commands</span>
+            </span>
+            <span class="welcome-command-keys" aria-hidden="true">
+              <kbd>Ctrl</kbd><span class="welcome-key-sep">+</span><kbd>Shift</kbd><span class="welcome-key-sep">+</span><kbd>P</kbd>
+            </span>
+          </button>
+
+          <button type="button" class="welcome-command-row" data-action="terminal">
+            <span class="welcome-command-left">
+              <svg class="welcome-command-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="2" y="2.75" width="12" height="10.5" rx="1.5" stroke="currentColor" stroke-width="1.25"/>
+                <path d="M4.75 6.25L7 8l-2.25 1.75M8.25 9.75h2.75" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span class="welcome-command-label">Toggle Terminal</span>
+            </span>
+            <span class="welcome-command-keys" aria-hidden="true">
+              <kbd>Ctrl</kbd><span class="welcome-key-sep">+</span><kbd>\`</kbd>
+            </span>
+          </button>
+
+          <button type="button" class="welcome-command-row" data-action="debug">
+            <span class="welcome-command-left">
+              <svg class="welcome-command-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M5 3.4L12.2 8 5 12.6V3.4Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>
+              </svg>
+              <span class="welcome-command-label">Start Debugging</span>
+            </span>
+            <span class="welcome-command-keys" aria-hidden="true">
+              <kbd>F5</kbd>
+            </span>
+          </button>
         </div>
-        <details class="welcome-shortcuts-panel">
-          <summary>Keyboard shortcuts</summary>
-          <div class="welcome-shortcuts">
-            <span><kbd>Ctrl</kbd>+ <kbd>S</kbd> Save</span>
-            <span><kbd>Ctrl</kbd>+ <kbd>F</kbd> Find</span>
-            <span><kbd>Ctrl</kbd>+ <kbd>H</kbd> Replace</span>
-            <span><kbd>Ctrl</kbd>+ <kbd>\`</kbd> Terminal</span>
-            <span><kbd>F5</kbd> Run file</span>
-            <span><kbd>Ctrl</kbd>+ Scroll Zoom</span>
-          </div>
-        </details>
       </div>
     `;
 
-    this.container.querySelectorAll('[data-action]').forEach((btn) => {
+    this.container.querySelectorAll<HTMLButtonElement>('[data-action]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const action = (btn as HTMLElement).dataset.action;
-        if (action === 'folder') this.onOpenFolder();
-        if (action === 'file') this.onOpenFile();
-        if (action === 'new') this.onNewFile();
-        if (action === 'agent') this.onAIAgent();
+        const action = btn.dataset.action;
+        if (action === 'commands') this.onShowCommands();
         if (action === 'terminal') this.onToggleTerminal();
+        if (action === 'debug') this.onStartDebugging();
       });
     });
   }

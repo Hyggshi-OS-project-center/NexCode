@@ -19,6 +19,7 @@ export interface OpenTab {
   path: string;
   name: string;
   dirty: boolean;
+  pinned?: boolean;
 }
 
 type TabEvent = 'select' | 'close';
@@ -33,6 +34,7 @@ export class TabManager {
   private onTabContextMenu: ((path: string, x: number, y: number) => void) | null;
   private onTabRename: ((path: string, newName: string) => void) | null;
   private onBeforeTabClose: ((path: string) => boolean | Promise<boolean>) | null;
+  private onDoubleClickEmpty: (() => void) | null = null;
   private scrollbarTimer: number | null = null;
   private draggingScrollbar = false;
   private scrollbarDragStartX = 0;
@@ -52,6 +54,22 @@ export class TabManager {
     this.onTabRename = onTabRename ?? null;
     this.onBeforeTabClose = onBeforeTabClose ?? null;
     this.initTabScrollbar();
+    this.bar.addEventListener('dblclick', (e) => {
+      if (e.target === this.bar) {
+        this.onDoubleClickEmpty?.();
+      }
+    });
+    if (this.scrollFrame && this.scrollFrame !== this.bar) {
+      this.scrollFrame.addEventListener('dblclick', (e) => {
+        if (e.target === this.scrollFrame) {
+          this.onDoubleClickEmpty?.();
+        }
+      });
+    }
+  }
+
+  setDoubleClickEmptyHandler(handler: () => void): void {
+    this.onDoubleClickEmpty = handler;
   }
 
   on(event: TabEvent, handler: (path: string) => void): void {
@@ -64,6 +82,9 @@ export class TabManager {
   }
 
   openTab(path: string): void {
+    const fileBase = path.split(/[/\\]/).pop() ?? path;
+    const virtualUntitledMatch = /^untitled:(Untitled-\d+)$/i.exec(path);
+    const untitledMatch = /^untitled-(\d+)\.txt$/i.exec(fileBase);
     const name =
       path === RELEASE_NOTES_TAB_PATH
         ? "What's New"
@@ -73,7 +94,11 @@ export class TabManager {
               ? 'Settings'
               : path.startsWith('__nexcode_extension__/')
                 ? `Extension: ${path.slice('__nexcode_extension__/'.length).split('.').at(-1) ?? 'Details'}`
-            : path.split(/[/\\]/).pop() ?? path;
+                : virtualUntitledMatch
+                  ? virtualUntitledMatch[1]
+                  : untitledMatch
+                    ? `Untitled-${untitledMatch[1]}`
+                    : fileBase;
     const existing = this.tabs.find((t) => t.path === path);
     if (!existing) {
       this.tabs.push({ path, name, dirty: false });
@@ -130,6 +155,66 @@ export class TabManager {
 
   getTabs(): OpenTab[] {
     return [...this.tabs];
+  }
+
+  isPinned(path: string): boolean {
+    return Boolean(this.tabs.find((t) => t.path === path)?.pinned);
+  }
+
+  togglePin(path: string): boolean {
+    const idx = this.tabs.findIndex((t) => t.path === path);
+    if (idx < 0) return false;
+    const tab = this.tabs[idx];
+    tab.pinned = !tab.pinned;
+    // Keep pinned tabs grouped on the left, preserving relative order.
+    this.tabs.splice(idx, 1);
+    const firstUnpinned = this.tabs.findIndex((t) => !t.pinned);
+    const insertAt = tab.pinned
+      ? (firstUnpinned === -1 ? this.tabs.length : firstUnpinned)
+      : Math.min(Math.max(idx, firstUnpinned === -1 ? this.tabs.length : firstUnpinned), this.tabs.length);
+    this.tabs.splice(insertAt, 0, tab);
+    this.render();
+    return Boolean(tab.pinned);
+  }
+
+  async closeOthers(keepPath: string): Promise<void> {
+    const targets = this.tabs
+      .filter((t) => t.path !== keepPath && !t.pinned)
+      .map((t) => t.path);
+    for (const target of targets) {
+      await this.closeTab(target);
+    }
+    if (this.tabs.some((t) => t.path === keepPath)) {
+      this.setActive(keepPath);
+    }
+  }
+
+  async closeRight(pivotPath: string): Promise<void> {
+    const pivotIdx = this.tabs.findIndex((t) => t.path === pivotPath);
+    if (pivotIdx < 0) return;
+    const targets = this.tabs
+      .slice(pivotIdx + 1)
+      .filter((t) => !t.pinned)
+      .map((t) => t.path);
+    for (const target of targets) {
+      await this.closeTab(target);
+    }
+  }
+
+  async closeSaved(): Promise<void> {
+    const targets = this.tabs
+      .filter((t) => !t.dirty && !t.pinned)
+      .map((t) => t.path);
+    for (const target of targets) {
+      await this.closeTab(target);
+    }
+  }
+
+  async closeAll(): Promise<void> {
+    const targets = this.tabs.map((t) => t.path);
+    for (const target of targets) {
+      await this.closeTab(target);
+    }
   }
 
   private initTabScrollbar(): void {
@@ -198,11 +283,9 @@ export class TabManager {
     }
   }
 
-  /** No-op kept for compatibility — tab icons now use <img> data URIs
-   * and do not suffer from SVG gradient loss. */
+  /** Re-render tab icons when the active file icon theme changes. */
   refreshIcons(): void {
-    // No longer needed: icons are rendered as <img src="data:image/svg+xml,...">
-    // which are immune to DOM-layout-triggered gradient rendering resets.
+    this.render();
   }
 
 
@@ -332,13 +415,17 @@ export class TabManager {
 
     this.tabs.forEach((tab, idx) => {
       const el = document.createElement('div');
-      el.className = `editor-tab${tab.path === this.activePath ? ' active' : ''}${tab.dirty ? ' dirty' : ''}`;
+      el.className = `editor-tab${tab.path === this.activePath ? ' active' : ''}${tab.dirty ? ' dirty' : ''}${tab.pinned ? ' pinned' : ''}`;
       el.draggable = true;
       el.dataset.tabIdx = String(idx);
       el.dataset.path = tab.path;
+      const pinIcon = tab.pinned
+        ? '<span class="tab-pin-indicator" title="Pinned" aria-label="Pinned"><svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a5.927 5.927 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182c-.195.195-1.219.902-1.414.707-.195-.195.512-1.22.707-1.414l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a5.922 5.922 0 0 1 1.013.16l3.134-3.133a2.772 2.772 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146z"/></svg></span>'
+        : '';
       el.innerHTML = `
         ${renderFileIconTabHtml(tab.name)}
         <span class="tab-name">${escHtml(tab.name)}</span>
+        ${pinIcon}
         <button class="tab-close" title="Close">×</button>
       `;
 

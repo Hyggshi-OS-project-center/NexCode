@@ -2,25 +2,55 @@
  * Loads .vsix convenience store extensions from the workspace.
  */
 import { unzipSync, strFromU8 } from 'fflate';
-import type { VsixExtensionManifest } from '../../../shared/vsix';
-import { isVsixFile, parseVsixManifest } from '../../../shared/vsix';
+import type { LoadedIconTheme } from '../../../shared/iconTheme';
+import {
+  buildIconThemeResolvedPaths,
+  encodeIconAssetBytes,
+  parseIconThemeJson,
+} from '../../../shared/iconTheme';
+import type { VsixExtensionManifest, VsixIconThemeContribution } from '../../../shared/vsix';
+import {
+  bytesToDataUrl,
+  extractZipIconDataUrl,
+  getImageMimeType,
+  isSafeRelativeAssetPath,
+  isVsixFile,
+  isZipBytes,
+  MAX_EXTENSION_ICON_BYTES,
+  parseVsixManifest,
+  resolveZipEntry,
+} from '../../../shared/vsix';
 import { joinPath } from '../../utils/pathUtils';
 import type { ExtensionContext, NexusPlugin, PluginHost } from './PluginHost';
 
 export interface InstalledVsixExtension {
   path: string;
+  /** All package files on disk belonging to this extension ID (handles duplicate installs). */
+  paths: string[];
   manifest: VsixExtensionManifest;
   plugin: NexusPlugin;
+  iconUrl: string | null;
+  iconThemes: LoadedIconTheme[];
+  scope: 'global' | 'workspace';
+}
+
+export interface UninstallExtensionResult {
+  extensionId: string;
+  removedPaths: string[];
+  removedIconThemeIds: string[];
+  removedThemeId: string | null;
 }
 
 const EXTENSION_DIRS = ['.nexcode/extensions', '.nexus/extensions'];
 
 export class VsixExtensionStore {
   private installed = new Map<string, InstalledVsixExtension>();
+  private iconThemes = new Map<string, LoadedIconTheme>();
   private themeStyleElements = new Map<string, HTMLStyleElement>();
   private activeThemeId: string | null = null;
   private onThemeApplied?: (themeId: string) => void;
   private host: PluginHost | null = null;
+  private currentScanScope: 'global' | 'workspace' = 'global';
 
   constructor(onThemeApplied?: (themeId: string) => void) {
     this.onThemeApplied = onThemeApplied;
@@ -28,6 +58,15 @@ export class VsixExtensionStore {
 
   getExtensions(): InstalledVsixExtension[] {
     return [...this.installed.values()];
+  }
+
+  getIconThemes(): LoadedIconTheme[] {
+    return [...this.iconThemes.values()];
+  }
+
+  getIconTheme(id: string | undefined): LoadedIconTheme | null {
+    if (!id || id === 'default') return null;
+    return this.iconThemes.get(id) ?? null;
   }
 
   /**
@@ -68,22 +107,79 @@ export class VsixExtensionStore {
     for (const rel of EXTENSION_DIRS) {
       const dir = joinPath(workspacePath, rel);
       if (!(await window.electronAPI.exists(dir))) continue;
-      await this.scanDir(dir, host);
+      await this.scanDir(dir, host, 'workspace');
     }
   }
 
-  private async scanDir(dir: string, host: PluginHost): Promise<void> {
+  private async scanDir(
+    dir: string,
+    host: PluginHost,
+    scope: 'global' | 'workspace' = 'global',
+  ): Promise<void> {
     if (!(await window.electronAPI.exists(dir))) return;
     const entries = await window.electronAPI.readDir(dir, { showHidden: true });
     for (const entry of entries) {
       if (!entry.isDirectory && isVsixFile(entry.name)) {
         try {
-          await this.installFromPath(entry.path, host);
+          await this.installFromPath(entry.path, host, scope);
         } catch (err) {
           console.warn(`[VsixExtensionStore] Skipping "${entry.path}":`, err);
         }
       }
     }
+  }
+
+  /**
+   * Uninstall an extension: deactivate it, drop its themes/icon themes,
+   * delete the package file, and remove it from the installed registry.
+   */
+  async uninstallExtension(extensionId: string, host: PluginHost): Promise<UninstallExtensionResult> {
+    const entry = this.installed.get(extensionId);
+    if (!entry) {
+      throw new Error(`Extension is not installed: ${extensionId}`);
+    }
+    if (typeof window.electronAPI.uninstallExtensionFile !== 'function') {
+      throw new Error('Uninstall IPC is unavailable. Please fully restart NexCode IDE.');
+    }
+
+    const targets = [...new Set(entry.paths.length > 0 ? entry.paths : [entry.path])];
+    const errors: string[] = [];
+    const removedPaths: string[] = [];
+    for (const targetPath of targets) {
+      try {
+        await window.electronAPI.uninstallExtensionFile(targetPath, this.workspacePath ?? undefined);
+        removedPaths.push(targetPath);
+      } catch (err) {
+        errors.push(`${targetPath}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (errors.length > 0) {
+      throw new Error(errors.join('\n'));
+    }
+
+    await host.unregister(extensionId);
+
+    const removedIconThemeIds: string[] = [];
+    for (const [themeId, theme] of this.iconThemes) {
+      if (theme.extensionId === extensionId) {
+        this.iconThemes.delete(themeId);
+        removedIconThemeIds.push(themeId);
+      }
+    }
+
+    let removedThemeId: string | null = null;
+    const cssThemeId = entry.manifest.theme?.trim();
+    if (cssThemeId) {
+      this.themeStyleElements.get(cssThemeId)?.remove();
+      this.themeStyleElements.delete(cssThemeId);
+      if (this.activeThemeId === cssThemeId) {
+        this.activeThemeId = null;
+        removedThemeId = cssThemeId;
+      }
+    }
+
+    this.installed.delete(extensionId);
+    return { extensionId, removedPaths, removedIconThemeIds, removedThemeId };
   }
 
   /**
@@ -106,24 +202,42 @@ export class VsixExtensionStore {
   }
 
 
-  async installFromPath(vsixPath: string, host: PluginHost): Promise<void> {
+  async installFromPath(
+    vsixPath: string,
+    host: PluginHost,
+    scope: 'global' | 'workspace' = this.currentScanScope,
+  ): Promise<void> {
     const raw = await window.electronAPI.readFileBinary(vsixPath);
     const manifest = parseVsixManifest(raw, vsixPath);
+    const zipFiles = isZipBytes(raw) ? unzipSync(raw) : null;
 
-    if (this.installed.has(manifest.id)) {
-      await this.installed.get(manifest.id)!.plugin.deactivate?.();
+    const previous = this.installed.get(manifest.id);
+    if (previous) {
+      await previous.plugin.deactivate?.();
+      for (const [themeId, theme] of this.iconThemes) {
+        if (theme.extensionId === manifest.id) {
+          this.iconThemes.delete(themeId);
+        }
+      }
     }
 
-    const plugin = await this.createPlugin(manifest, raw, vsixPath, host);
+    const plugin = await this.createPlugin(manifest, zipFiles, vsixPath, host);
+    const iconUrl = await this.resolveIconUrl(manifest, zipFiles, vsixPath);
+    const iconThemes = await this.loadIconThemes(manifest, zipFiles, vsixPath);
+
+    for (const theme of iconThemes) {
+      this.iconThemes.set(theme.id, theme);
+    }
 
     await host.register(plugin);
-    this.installed.set(manifest.id, { path: vsixPath, manifest, plugin });
-    await this.applyThemeManifest(manifest, raw, vsixPath);
+    const paths = [...new Set([...(previous?.paths ?? []), vsixPath])];
+    this.installed.set(manifest.id, { path: vsixPath, paths, manifest, plugin, iconUrl, iconThemes, scope });
+    await this.applyThemeManifest(manifest, zipFiles, vsixPath);
   }
 
   private async createPlugin(
     manifest: VsixExtensionManifest,
-    raw: Uint8Array,
+    zipFiles: Record<string, Uint8Array> | null,
     sourcePath: string,
     host: PluginHost,
   ): Promise<NexusPlugin> {
@@ -153,7 +267,7 @@ export class VsixExtensionStore {
         });
 
         if (manifest.main) {
-          const moduleCode = await this.loadExtensionModule(manifest.main, raw, sourcePath);
+          const moduleCode = await this.loadExtensionModule(manifest, zipFiles, sourcePath);
           if (moduleCode) {
             const commonJs = /\bmodule\.exports\b|\bexports(?:\.|\[)|Object\.defineProperty\(exports/.test(moduleCode);
             const apiGlobalKey = '__NEXCODE_EXTENSION_VSCODE_API__';
@@ -187,11 +301,16 @@ export class VsixExtensionStore {
     return plugin;
   }
 
-  private async loadExtensionModule(main: string, raw: Uint8Array, sourcePath: string): Promise<string | null> {
+  private async loadExtensionModule(
+    manifest: VsixExtensionManifest,
+    zipFiles: Record<string, Uint8Array> | null,
+    sourcePath: string,
+  ): Promise<string | null> {
+    const main = manifest.main;
     if (!main) return null;
     const trimmed = main.replace(/^\.\/+/, '').replace(/\\/g, '/');
-    if (raw[0] !== 0x50 || raw[1] !== 0x4b) {
-      if (trimmed.endsWith('.js')) {
+    if (!zipFiles) {
+      if (trimmed.endsWith('.js') || trimmed.endsWith('.mjs') || trimmed.endsWith('.cjs')) {
         const baseDir = sourcePath.replace(/\\/g, '/').replace(/\/[^/]+$/, '');
         const filePath = joinPath(baseDir, trimmed);
         return window.electronAPI.readFile(filePath);
@@ -199,13 +318,135 @@ export class VsixExtensionStore {
       return null;
     }
 
-    const files = unzipSync(raw);
-    const names = [trimmed, `extension/${trimmed}`, `dist/${trimmed}`];
-    for (const name of names) {
-      const entry = files[name];
-      if (entry) return strFromU8(entry);
+    const entry = resolveZipEntry(zipFiles, trimmed, manifest.baseDir);
+    return entry ? strFromU8(entry.data) : null;
+  }
+
+  private async resolveIconUrl(
+    manifest: VsixExtensionManifest,
+    zipFiles: Record<string, Uint8Array> | null,
+    sourcePath: string,
+  ): Promise<string | null> {
+    if (zipFiles) {
+      return extractZipIconDataUrl(zipFiles, manifest);
+    }
+
+    const normalizedSource = sourcePath.replace(/\\/g, '/');
+    const baseDir = normalizedSource.replace(/\/[^/]+$/, '');
+    const fileName = normalizedSource.slice(normalizedSource.lastIndexOf('/') + 1);
+    const stem = fileName.replace(/\.(hsixet|hsiext|vsix)$/i, '');
+    const candidates: string[] = [];
+    if (manifest.icon && isSafeRelativeAssetPath(manifest.icon) && getImageMimeType(manifest.icon)) {
+      candidates.push(manifest.icon.trim().replace(/^\.\/+/, '').replace(/\\/g, '/'));
+    }
+    if (stem) {
+      candidates.push(`${stem}.png`, `${stem}.svg`);
+    }
+    candidates.push('icon.png', 'icon.svg', 'icon.jpg', 'icon.jpeg', 'icon.webp', 'icon.gif', 'icon.ico');
+
+    for (const rel of candidates) {
+      if (!isSafeRelativeAssetPath(rel)) continue;
+      const mimeType = getImageMimeType(rel);
+      if (!mimeType) continue;
+      const filePath = joinPath(baseDir, rel);
+      try {
+        if (!(await window.electronAPI.exists(filePath))) continue;
+        const data = await window.electronAPI.readFileBinary(filePath);
+        if (data.byteLength === 0 || data.byteLength > MAX_EXTENSION_ICON_BYTES) continue;
+        return bytesToDataUrl(data, mimeType);
+      } catch {
+        continue;
+      }
     }
     return null;
+  }
+
+  private async loadIconThemes(
+    manifest: VsixExtensionManifest,
+    zipFiles: Record<string, Uint8Array> | null,
+    sourcePath: string,
+  ): Promise<LoadedIconTheme[]> {
+    const declared: VsixIconThemeContribution[] = manifest.iconThemes ?? manifest.contributes?.iconThemes ?? [];
+    if (declared.length === 0) return [];
+
+    const loaded: LoadedIconTheme[] = [];
+    for (const contrib of declared) {
+      if (!contrib.id || !contrib.path || !isSafeRelativeAssetPath(contrib.path)) continue;
+      const theme = await this.loadSingleIconTheme(manifest, contrib, zipFiles, sourcePath);
+      if (theme) loaded.push(theme);
+    }
+    return loaded;
+  }
+
+  private async loadSingleIconTheme(
+    manifest: VsixExtensionManifest,
+    contrib: VsixIconThemeContribution,
+    zipFiles: Record<string, Uint8Array> | null,
+    sourcePath: string,
+  ): Promise<LoadedIconTheme | null> {
+    let rawJson: string | null = null;
+    let jsonDir = '';
+
+    if (zipFiles) {
+      const entry = resolveZipEntry(zipFiles, contrib.path, manifest.baseDir);
+      if (!entry) return null;
+      rawJson = strFromU8(entry.data);
+      const lastSlash = entry.path.lastIndexOf('/');
+      jsonDir = lastSlash >= 0 ? entry.path.slice(0, lastSlash + 1) : '';
+    } else {
+      const baseDir = sourcePath.replace(/\\/g, '/').replace(/\/[^/]+$/, '');
+      const rel = contrib.path.trim().replace(/^\.\/+/, '').replace(/\\/g, '/');
+      const fullPath = joinPath(baseDir, rel);
+      try {
+        if (!(await window.electronAPI.exists(fullPath))) return null;
+        rawJson = await window.electronAPI.readFile(fullPath);
+      } catch {
+        return null;
+      }
+      const lastSlash = rel.lastIndexOf('/');
+      jsonDir = lastSlash >= 0 ? rel.slice(0, lastSlash + 1) : '';
+    }
+
+    const definition = parseIconThemeJson(rawJson);
+    if (!definition) return null;
+
+    const resolvedPaths = buildIconThemeResolvedPaths(definition, jsonDir);
+    const uniquePaths = new Set(Object.values(resolvedPaths));
+    const assets: Record<string, string> = {};
+
+    if (zipFiles) {
+      for (const assetPath of uniquePaths) {
+        const entry = resolveZipEntry(zipFiles, assetPath, '');
+        if (!entry) continue;
+        const url = encodeIconAssetBytes(entry.path, entry.data, MAX_EXTENSION_ICON_BYTES);
+        if (url) assets[assetPath] = url;
+      }
+    } else {
+      const baseDir = sourcePath.replace(/\\/g, '/').replace(/\/[^/]+$/, '');
+      for (const assetPath of uniquePaths) {
+        if (!isSafeRelativeAssetPath(assetPath)) continue;
+        const filePath = joinPath(baseDir, assetPath);
+        try {
+          if (!(await window.electronAPI.exists(filePath))) continue;
+          const bytes = await window.electronAPI.readFileBinary(filePath);
+          const url = encodeIconAssetBytes(assetPath, bytes, MAX_EXTENSION_ICON_BYTES);
+          if (url) assets[assetPath] = url;
+        } catch {
+          continue;
+        }
+      }
+    }
+
+    if (Object.keys(assets).length === 0) return null;
+
+    return {
+      id: contrib.id,
+      label: contrib.label || manifest.name,
+      extensionId: manifest.id,
+      definition,
+      assets,
+      resolvedPaths,
+    };
   }
 
   private async invokeActivate(mod: unknown, api: ExtensionApi, context: ExtensionContext): Promise<void> {
@@ -224,12 +465,16 @@ export class VsixExtensionStore {
     }
   }
 
-  private async applyThemeManifest(manifest: VsixExtensionManifest, raw: Uint8Array, sourcePath: string): Promise<void> {
+  private async applyThemeManifest(
+    manifest: VsixExtensionManifest,
+    zipFiles: Record<string, Uint8Array> | null,
+    sourcePath: string,
+  ): Promise<void> {
     if (!manifest.theme) return;
     const themeId = manifest.theme.trim();
     if (!themeId) return;
 
-    const css = await this.loadThemeCss(manifest, raw, sourcePath);
+    const css = await this.loadThemeCss(manifest, zipFiles, sourcePath);
     if (css) {
       this.installThemeCss(themeId, css);
     }
@@ -243,22 +488,21 @@ export class VsixExtensionStore {
     }
 
     if (manifest.audio) {
-      void this.playThemeAudio(manifest.audio, raw, sourcePath);
+      void this.playThemeAudio(manifest.audio, zipFiles, manifest.baseDir, sourcePath);
     }
   }
 
-  private async loadThemeCss(manifest: VsixExtensionManifest, raw: Uint8Array, sourcePath: string): Promise<string | null> {
+  private async loadThemeCss(
+    manifest: VsixExtensionManifest,
+    zipFiles: Record<string, Uint8Array> | null,
+    sourcePath: string,
+  ): Promise<string | null> {
     const rel = (manifest.themeCss || manifest.main || '').trim().replace(/^\.\/+/, '').replace(/\\/g, '/');
     if (!rel) return null;
 
-    if (raw[0] === 0x50 && raw[1] === 0x4b) {
-      const files = unzipSync(raw);
-      const candidates = [rel, `extension/${rel}`, `theme/${rel}`, `dist/${rel}`];
-      for (const candidate of candidates) {
-        const entry = files[candidate];
-        if (entry) return strFromU8(entry);
-      }
-      return null;
+    if (zipFiles) {
+      const entry = resolveZipEntry(zipFiles, rel, manifest.baseDir);
+      return entry ? strFromU8(entry.data) : null;
     }
 
     const baseDir = sourcePath.replace(/\\/g, '/').replace(/\/[^/]+$/, '');
@@ -279,23 +523,24 @@ export class VsixExtensionStore {
     this.themeStyleElements.set(themeId, style);
   }
 
-  private async playThemeAudio(audioPath: string, raw: Uint8Array, sourcePath: string): Promise<void> {
+  private async playThemeAudio(
+    audioPath: string,
+    zipFiles: Record<string, Uint8Array> | null,
+    baseDir: string | undefined,
+    sourcePath: string,
+  ): Promise<void> {
     const rel = audioPath.trim().replace(/^\.\/+/, '').replace(/\\/g, '/');
     if (!rel) return;
 
     let url: string | null = null;
-    if (raw[0] === 0x50 && raw[1] === 0x4b) {
-      const files = unzipSync(raw);
-      for (const candidate of [rel, `extension/${rel}`, `theme/${rel}`, `dist/${rel}`]) {
-        const entry = files[candidate];
-        if (entry) {
-          url = URL.createObjectURL(new Blob([entry], { type: 'audio/ogg' }));
-          break;
-        }
+    if (zipFiles) {
+      const entry = resolveZipEntry(zipFiles, rel, baseDir);
+      if (entry) {
+        url = URL.createObjectURL(new Blob([Uint8Array.from(entry.data)], { type: 'audio/ogg' }));
       }
     } else {
-      const baseDir = sourcePath.replace(/\\/g, '/').replace(/\/[^/]+$/, '');
-      const filePath = joinPath(baseDir, rel);
+      const dir = sourcePath.replace(/\\/g, '/').replace(/\/[^/]+$/, '');
+      const filePath = joinPath(dir, rel);
       const data = await window.electronAPI.readFileBinary(filePath);
       const copy = Uint8Array.from(data);
       url = URL.createObjectURL(new Blob([copy], { type: 'audio/ogg' }));

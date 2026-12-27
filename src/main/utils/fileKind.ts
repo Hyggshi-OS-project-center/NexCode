@@ -7,11 +7,11 @@ import type { MediaKind } from '../../shared/types';
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'svg', 'avif', 'apng']);
 
 const VIDEO_EXTENSIONS = new Set([
-  'mp4', 'webm', 'ogv', 'ogg', 'mov', 'avi', 'mkv', 'm4v', 'wmv', 'flv', '3gp', 'mpeg', 'mpg',
+  'mp4', 'webm', 'ogv', 'mov', 'avi', 'mkv', 'm4v', 'wmv', 'flv', '3gp', 'mpeg', 'mpg',
 ]);
 
 const AUDIO_EXTENSIONS = new Set([
-  'mp3', 'wav', 'flac', 'm4a', 'aac', 'wma', 'opus', 'oga', 'weba', 'mid', 'midi',
+  'mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'wma', 'opus', 'oga', 'weba', 'mid', 'midi',
 ]);
 
 const BINARY_EXTENSIONS = new Set([
@@ -37,7 +37,7 @@ const MIME_BY_EXT: Record<string, string> = {
   mp4: 'video/mp4',
   webm: 'video/webm',
   ogv: 'video/ogg',
-  ogg: 'video/ogg',
+  ogg: 'audio/ogg',
   mov: 'video/quicktime',
   avi: 'video/x-msvideo',
   mkv: 'video/x-matroska',

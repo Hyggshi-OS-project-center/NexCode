@@ -41,6 +41,7 @@ import {
 } from '../git/gitService';
 import { searchMarketplaceExtensions } from '../extensions/marketplaceService';
 import { downloadMarketplaceExtension } from '../extensions/downloadMarketplaceExtension';
+import { uninstallExtensionFile } from '../extensions/uninstallExtension';
 import { clearRecentFiles, getRecentFiles, pushRecentFile, removeRecentFile } from '../recentFiles';
 import { closeAboutWindow, getAboutWindow, showAboutWindow } from '../about/aboutWindow';
 import { closeEasterEggWindow, getEasterEggWindow, showEasterEggWindow } from '../easterEgg/easterEggWindow';
@@ -305,6 +306,15 @@ export function registerIpcHandlers(
 
     await fs.copyFile(sourcePath, destPath);
     return destPath;
+  });
+
+  safeIpc.handle('extensions:uninstall', async (_e, extensionPath: string, workspacePath?: string) => {
+    const dir = path.join(app.getPath('userData'), 'extensions');
+    try {
+      await uninstallExtensionFile(extensionPath, dir, workspacePath);
+    } catch (error: unknown) {
+      throw wrapFsError(error, extensionPath, 'delete');
+    }
   });
 
   safeIpc.handle(

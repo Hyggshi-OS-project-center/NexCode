@@ -1,8 +1,20 @@
 /**
- * File / folder icon resolution for the explorer tree (SVG + win32 ICO).
+ * File / folder icon resolution for the explorer tree (SVG + win32 ICO + Icon Themes).
  */
+import type { LoadedIconTheme } from '../../shared/iconTheme';
+import { resolveIconThemeUrl } from '../../shared/iconTheme';
 import { resolveExplorerIcon } from '../../shared/win32IconMap';
 import { getIconSvg, getIconSvgDataUri, getWin32IconUrl } from './iconRegistry';
+
+let activeIconTheme: LoadedIconTheme | null = null;
+
+export function setActiveIconTheme(theme: LoadedIconTheme | null): void {
+  activeIconTheme = theme;
+}
+
+export function getActiveIconThemeId(): string {
+  return activeIconTheme?.id ?? 'default';
+}
 
 export interface FileIconDescriptor {
   iconName: string;
@@ -134,6 +146,11 @@ export function renderFileIconHtml(
   isDirectory: boolean,
   isExpanded = false,
 ): string {
+  const custom = resolveIconThemeUrl(activeIconTheme, name, isDirectory, isExpanded);
+  if (custom) {
+    return `<span class="tree-icon tree-icon-file tree-icon-img tree-icon-themed" role="img" aria-label="${escapeAttr(custom.key)}" aria-hidden="true"><img src="${escapeAttr(custom.url)}" alt="" width="16" height="16" decoding="async" /></span>`;
+  }
+
   const icon = getFileIcon(name, isDirectory, isExpanded);
 
   if (icon.kind === 'ico') {
@@ -153,6 +170,11 @@ export function renderFileIconHtml(
  * resets that cause gradient-based icons to disappear on sidebar panel switches.
  */
 export function renderFileIconTabHtml(name: string): string {
+  const custom = resolveIconThemeUrl(activeIconTheme, name, false, false);
+  if (custom) {
+    return `<span class="tree-icon tree-icon-file tree-icon-img tree-icon-themed" role="img" aria-label="${escapeAttr(custom.key)}" aria-hidden="true"><img src="${escapeAttr(custom.url)}" alt="" width="16" height="16" decoding="async" /></span>`;
+  }
+
   const icon = getFileIcon(name, false, false);
 
   // ICO files already use <img>, safe to reuse existing URL

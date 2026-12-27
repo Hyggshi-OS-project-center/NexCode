@@ -87,15 +87,28 @@ export class ContextMenu {
       if (item.disabled) li.classList.add('is-disabled');
       if (item.checked) li.classList.add('is-checked');
       if (item.submenu && item.submenu.length > 0) li.classList.add('has-submenu');
-      const checkmark = item.checked ? '<span class="context-check">✓</span>' : '';
-      const chevron = item.submenu && item.submenu.length > 0 ? '<span class="context-chevron">›</span>' : '';
+      if (item.checked) {
+        const checkSpan = document.createElement('span');
+        checkSpan.className = 'context-check';
+        checkSpan.textContent = '✓';
+        li.appendChild(checkSpan);
+      }
       const labelSpan = document.createElement('span');
       labelSpan.className = 'context-label';
       labelSpan.textContent = item.label ?? '';
-      const shortcutSpan = item.shortcut
-        ? `<span class="shortcut">${item.shortcut}</span>`
-        : '';
-      li.innerHTML = `${checkmark}<span class="context-label">${item.label ?? ''}</span>${shortcutSpan}${chevron}`;
+      li.appendChild(labelSpan);
+      if (item.shortcut) {
+        const shortcutSpan = document.createElement('span');
+        shortcutSpan.className = 'shortcut';
+        shortcutSpan.textContent = item.shortcut;
+        li.appendChild(shortcutSpan);
+      }
+      if (item.submenu && item.submenu.length > 0) {
+        const chevronSpan = document.createElement('span');
+        chevronSpan.className = 'context-chevron';
+        chevronSpan.textContent = '›';
+        li.appendChild(chevronSpan);
+      }
       li.addEventListener('mousedown', (e) => {
         e.preventDefault();
         e.stopPropagation();

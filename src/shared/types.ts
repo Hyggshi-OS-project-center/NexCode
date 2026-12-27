@@ -125,6 +125,8 @@ export interface ShellAdapter {
 
 export interface AppSettings {
   theme: AppTheme;
+  /** Active file icon theme id ('default' for built-in NexCode icons). */
+  iconTheme?: string;
   fontFamily: string;
   /** Font used inside the Monaco code editor (separate from UI font) */
   editorFontFamily: string;
@@ -378,6 +380,7 @@ export interface AboutInfo {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
+  iconTheme: 'default',
   fontFamily: '"Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif',
   editorFontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace',
   customFontFamilies: [],
@@ -626,6 +629,8 @@ export interface ElectronAPI {
   installExtensionFile: (sourcePath: string) => Promise<string>;
   /** Download an Open VSX package into the global extensions directory. */
   downloadMarketplaceExtension: (downloadUrl: string, fileName: string) => Promise<string>;
+  /** Uninstall a local or global extension package safely. */
+  uninstallExtensionFile: (extensionPath: string, workspacePath?: string) => Promise<void>;
 
   saveFile: (defaultPath?: string) => Promise<string | null>;
   readDir: (dirPath: string, options?: { showHidden?: boolean }) => Promise<FileEntry[]>;

@@ -22,7 +22,7 @@ export class ExtensionMarketplaceView {
       </form>
       <p class="extension-registry-note">By default, NexCode uses <a href="https://open-vsx.org" target="_blank" rel="noreferrer">Open VSX</a> as its extension marketplace.</p>
       <div class="extension-install-local-row">
-        <button type="button" data-action="install-file">Install from VSIX...</button>
+        <button type="button" data-action="install-file">Install from VSIX / HSIXET...</button>
       </div>
       <section class="extension-list-section">
         <h2>Installed <span data-count="installed">0</span></h2>
@@ -106,7 +106,7 @@ export class ExtensionMarketplaceView {
         description: manifest.description ?? '',
         version: manifest.version,
         downloadUrl: '',
-        iconUrl: null,
+        iconUrl: installed.iconUrl ?? null,
         installs: null,
         rating: null,
         ratingCount: null,
@@ -137,6 +137,12 @@ export class ExtensionMarketplaceView {
       image.src = extension.iconUrl;
       image.alt = '';
       image.referrerPolicy = 'no-referrer';
+      image.addEventListener('error', () => {
+        const fallback = document.createElement('span');
+        fallback.className = 'extension-list-icon extension-icon-fallback';
+        fallback.textContent = '◇';
+        image.replaceWith(fallback);
+      }, { once: true });
       row.append(image);
     } else {
       const fallback = document.createElement('span');

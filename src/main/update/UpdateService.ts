@@ -38,6 +38,9 @@ export class UpdateService {
   }
 
   async checkForUpdates(notify = false): Promise<UpdateCheckResult> {
+    if (process.platform === 'linux') {
+      return { available: false };
+    }
     if (process.env.PORTABLE_EXECUTABLE_DIR !== undefined) {
       return { available: false };
     }
@@ -49,6 +52,11 @@ export class UpdateService {
   }
 
   async downloadAndInstall(): Promise<void> {
+    if (process.platform === 'linux') {
+      throw new Error(
+        'Automatic updates are disabled on Linux. Please update via APT (sudo apt update && sudo apt upgrade).',
+      );
+    }
     if (process.env.PORTABLE_EXECUTABLE_DIR !== undefined) {
       throw new Error('Automatic updates are not supported for portable installations.');
     }
@@ -280,11 +288,16 @@ function detectCurrentArch(): string {
   return arch;
 }
 
-function selectUpdateAsset(
+export function selectUpdateAsset(
   assets: GitHubReleaseAsset[],
   preferred: UpdateInstallMode,
   currentArch: string,
+  platform: NodeJS.Platform = process.platform,
 ): GitHubReleaseAsset | null {
+  if (platform !== 'win32') {
+    return null;
+  }
+
   const lower = (asset: GitHubReleaseAsset) => asset.name.toLowerCase();
 
   if (preferred === 'portable') {

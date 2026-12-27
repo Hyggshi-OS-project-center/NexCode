@@ -324,3 +324,13 @@
   color: var(--accent, #0078d4);
   border: 1px solid color-mix(in srgb, var(--accent, #0078d4) 40%, transparent);
 }
+
+/* GitHub-style alerts (used by Markdown preview and What's New) */
+.md-alert { border-left: 4px solid var(--alert-color); padding: 8px 16px; margin: 0 0 16px; }
+.md-alert-title { display: flex; align-items: center; gap: 8px; color: var(--alert-color); font-weight: 600; }
+.md-alert-body > :last-child { margin-bottom: 0; }
+.md-alert-note { --alert-color: #4493f8; }
+.md-alert-tip { --alert-color: #3fb950; }
+.md-alert-important { --alert-color: #ab7df8; }
+.md-alert-warning { --alert-color: #d29922; }
+.md-alert-caution { --alert-color: #f85149; }

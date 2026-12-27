@@ -38,6 +38,10 @@ export class StatusBar {
       this.elFile.textContent = '';
       return;
     }
+    if (filePath.startsWith('untitled:')) {
+      this.elFile.textContent = filePath.slice('untitled:'.length);
+      return;
+    }
     const name = filePath.split(/[/\\]/).pop() ?? filePath;
     this.elFile.textContent = name;
   }

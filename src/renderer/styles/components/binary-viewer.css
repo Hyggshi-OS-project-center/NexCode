@@ -256,7 +256,8 @@
   height: 72px;
 }
 
-.binary-icon-file .tree-icon svg {
+.binary-icon-file .tree-icon svg,
+.binary-icon-file .tree-icon img {
   width: 72px;
   height: 72px;
 }

@@ -46,6 +46,13 @@ export class GitPanel {
     void this.refresh();
   }
 
+  /** Re-render file icons when the active file icon theme changes. */
+  refreshIcons(): void {
+    if (this.workspacePath && this.status) {
+      this.render();
+    }
+  }
+
   async refresh(): Promise<GitStatusResult | null> {
     if (!this.workspacePath) {
       this.renderEmpty();

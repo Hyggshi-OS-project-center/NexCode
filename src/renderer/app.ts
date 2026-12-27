@@ -24,6 +24,7 @@ import { EditorIdleEasterEgg } from './modules/editor/EditorIdleEasterEgg';
 import { BinaryFileView } from './modules/editor/BinaryFileView';
 import { MarkdownPreview } from './modules/editor/MarkdownPreview';
 import { EditorBanner } from './modules/editor/EditorBanner';
+import { UntitledEditorHint } from './modules/editor/UntitledEditorHint';
 import { hasManyInvisibleCharacters } from './utils/textAnalysis';
 import { Explorer } from './modules/explorer/Explorer';
 import { TabManager } from './modules/tabs/TabManager';
@@ -31,7 +32,7 @@ import { TabBrowser } from './modules/tabs/TabBrowser';
 import { TerminalModule } from './modules/terminal/TerminalModule';
 import { joinPath, basename } from './utils/pathUtils';
 import { SearchReplace } from './modules/search/SearchReplace';
-import { SettingsPanel } from './modules/settings/SettingsPanel';
+import { SettingsPanel, type InstalledExtensionSummary } from './modules/settings/SettingsPanel';
 import { WELCOME_TAB_PATH, WelcomeScreen } from './modules/welcome/WelcomeScreen';
 import { StatusBar } from './modules/statusbar/StatusBar';
 import { ContextMenu, type MenuItem } from './modules/contextmenu/ContextMenu';
@@ -39,6 +40,7 @@ import { RenameService } from './modules/Rename/Rename';
 import { PluginHost } from './modules/plugin/PluginHost';
 import { VsixExtensionStore } from './modules/plugin/VsixExtensionStore';
 import { ExtensionMarketplaceView } from './modules/plugin/ExtensionMarketplaceView';
+import { setActiveIconTheme } from './utils/fileIcons';
 import { KeyboardShortcuts } from './modules/keyboard/KeyboardShortcuts';
 import type { ShortcutAction } from '../shared/shortcuts';
 import { getRunSpec, type RunSpec } from './utils/runCommand';
@@ -475,6 +477,9 @@ class NexusApp {
   private originalContent = new Map<string, string>();
   private sessionManager = new SessionManager();
   private hasCommandLineOpenPaths = false;
+  private openCommandPalette: () => void = () => {};
+  private dismissedUntitledHints = new Set<string>();
+  private untitledHint!: UntitledEditorHint;
   private extensionDetails = new Map<string, { extension: MarketplaceExtensionResult; installed: boolean }>();
 
   private editor!: EditorManager;
@@ -701,6 +706,16 @@ class NexusApp {
       this.idleEasterEgg.setEnabled(this.settings.easterEggEnabled ?? true);
       this.binaryView = new BinaryFileView('editor-container');
       this.editorBanner = new EditorBanner('editor-container');
+      this.untitledHint = new UntitledEditorHint('editor-container', {
+        onSelectLanguage: () => this.openLanguagePicker(),
+        onOpenMarkdownEditor: () => this.openUntitledAsMarkdown(),
+        onOpenWithAnotherEditor: () => this.openEditorPicker(),
+        onDismiss: () => {
+          const active = this.tabs.getActivePath();
+          if (active) this.dismissedUntitledHints.add(active);
+          this.editor.focus();
+        },
+      });
 
       splash.setStatus('Loading diff editor…');
       this.diffEditor = new DiffEditor('editor-container');
@@ -717,7 +732,11 @@ class NexusApp {
       splash.setStatus('Loading context menus…');
       this.contextMenu = new ContextMenu('context-menu');
       this.renameService = new RenameService({
-        isSpecialTab: (path) => this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH || path.startsWith('__nexcode_extension__/'),
+        isSpecialTab: (path) =>
+          this.releaseNotes.isReleaseNotesPath(path) ||
+          path === WELCOME_TAB_PATH ||
+          path.startsWith('__nexcode_extension__/') ||
+          this.isVirtualUntitledPath(path),
         getParentPath: (path) => {
           const lastSlash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
           return lastSlash >= 0 ? path.substring(0, lastSlash) : '';
@@ -797,6 +816,7 @@ class NexusApp {
         (path, newName) => void this.onTabRename(path, newName),
         (path) => this.onBeforeTabClose(path),
       );
+      this.tabs.setDoubleClickEmptyHandler(() => void this.newUntitledFile());
       this.tabBrowser = new TabBrowser();
 
       splash.setStatus('Binding keyboard shortcuts…');
@@ -826,6 +846,7 @@ class NexusApp {
       this.settingsPanel = new SettingsPanel('settings-view', this.settings, (partial) =>
         void this.applySettings(partial),
       );
+      this.settingsPanel.setUninstallExtensionHandler((extension) => this.uninstallExtensionFromSettings(extension));
 
       splash.setStatus('Loading source control…');
       this.gitPanel = new GitPanel(
@@ -862,11 +883,10 @@ class NexusApp {
 
       splash.setStatus('Loading welcome screen…');
       this.welcome = new WelcomeScreen('welcome-screen', {
-        onOpenFolder: () => void this.openFolder(),
-        onOpenFile: () => void this.pickFile(),
-        onNewFile: () => void this.newUntitledFile(),
-        onAIAgent: () => void this.showSidebarPanel('chat'),
+        onShowCommands: () => this.openCommandPalette(),
         onToggleTerminal: () => this.terminal.toggle(),
+        onStartDebugging: () => this.debuggerModule.start(),
+        onNewFile: () => void this.newUntitledFile(),
       });
 
       this.editor.setHandlers(
@@ -893,6 +913,7 @@ class NexusApp {
           this.showExtensionDetailsTab(path);
         } else if (path === SETTINGS_PATH) {
           // Show settings view, hide Monaco
+          this.untitledHint.hide();
           document.getElementById('settings-view')?.classList.remove('hidden');
           document.getElementById('extension-detail-view')?.classList.add('hidden');
           document.getElementById('editor-split-root')!.style.display = 'none';
@@ -973,7 +994,7 @@ class NexusApp {
       const path = this.tabs.getActivePath();
       const content = path ? (this.editor.getContent(path) ?? '') : '';
       const filename = path ? (path.split(/[\/\\]/).pop() ?? '') : '';
-      this.mdPreview.toggle(content, filename);
+      this.mdPreview.toggle(content, filename, path);
       requestAnimationFrame(() => this.editor.layout());
     });
     document.getElementById('btn-extensions')?.addEventListener('click', () => void this.showSidebarPanel('extensions'));
@@ -1566,6 +1587,7 @@ class NexusApp {
     if (ext === 'html' || ext === 'htm') {
       // Hide other views
       this.editor.hide();
+      this.untitledHint.hide();
       this.binaryView.hide();
       this.releaseNotes.hide();
       this.mdPreview.hide();
@@ -1973,7 +1995,8 @@ class NexusApp {
       { label: 'Run and Debug', action: () => void this.showSidebarPanel('debug') },
       { label: 'Settings', shortcut: 'Ctrl+,', action: () => void this.showSidebarPanel('settings') },
       { label: 'Toggle Sidebar', action: () => { document.querySelector('.app-shell')?.classList.toggle('sidebar-collapsed'); this.syncSidebarResizer(); } },
-      { label: 'Toggle Markdown Preview', action: () => { const p = this.tabs.getActivePath(); if (p) { const c = this.editor.getContent(p) ?? ''; const f = p.split(/[\/\\]/).pop() ?? ''; this.mdPreview.toggle(c, f); } } },
+      { label: 'Toggle Markdown Preview', action: () => { const p = this.tabs.getActivePath(); if (p) { const c = this.editor.getContent(p) ?? ''; const f = p.split(/[\/\\]/).pop() ?? ''; this.mdPreview.toggle(c, f, p); } } },
+      { label: 'Change Language Mode', shortcut: 'Ctrl+K M', action: () => this.openLanguagePicker() },
       { label: 'Extension Marketplace', action: () => void this.openExtensionMarketplace() },
       { label: 'Extensions: Install from VSIX...', action: () => void this.installExtensionFromDialog() },
       { label: "What's New", action: () => void this.openReleaseNotes() },
@@ -2004,6 +2027,7 @@ class NexusApp {
       renderList(commands);
       requestAnimationFrame(() => input.focus());
     };
+    this.openCommandPalette = open;
 
     const renderList = (items: typeof commands) => {
       filtered = items;
@@ -2060,18 +2084,336 @@ class NexusApp {
 
     overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
 
-    // Ctrl+Shift+P / Ctrl+P to open
+    // Ctrl+Shift+P to open command palette; Ctrl+K M chord for language picker
+    let waitingForChordK = false;
+    let chordTimer: number | null = null;
     document.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'P') {
         e.preventDefault();
         e.stopPropagation();
         overlay.classList.contains('hidden') ? open() : close();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+        waitingForChordK = true;
+        if (chordTimer !== null) window.clearTimeout(chordTimer);
+        chordTimer = window.setTimeout(() => { waitingForChordK = false; }, 1500);
+        return;
+      }
+      if (waitingForChordK && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'm') {
+        waitingForChordK = false;
+        if (chordTimer !== null) window.clearTimeout(chordTimer);
+        e.preventDefault();
+        e.stopPropagation();
+        this.openLanguagePicker();
+        return;
+      }
+      if (waitingForChordK && e.key !== 'Control' && e.key !== 'Meta' && e.key !== 'Shift') {
+        waitingForChordK = false;
+        if (chordTimer !== null) window.clearTimeout(chordTimer);
       }
       if (e.key === 'Escape' && !overlay.classList.contains('hidden')) {
         close();
         e.preventDefault();
       }
     });
+  }
+
+  private openLanguagePicker(): void {
+    const model = this.editor.getActiveModel();
+    if (!model) return;
+    const activeLang = model.getLanguageId();
+    const languages = this.editor.getAvailableLanguages();
+
+    let overlay = document.getElementById('language-picker');
+    if (overlay) {
+      overlay.remove();
+    }
+
+    overlay = document.createElement('div');
+    overlay.id = 'language-picker';
+    overlay.className = 'command-palette';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'Select Language Mode');
+    overlay.innerHTML = `
+      <div class="command-palette-box">
+        <div class="command-palette-input-row">
+          <span class="command-palette-prefix">{}</span>
+          <input type="text" id="language-picker-input" placeholder="Select language mode…" spellcheck="false" autocomplete="off" aria-label="Language search" />
+        </div>
+        <div id="language-picker-list" role="listbox"></div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const input = overlay.querySelector<HTMLInputElement>('#language-picker-input')!;
+    const list = overlay.querySelector<HTMLElement>('#language-picker-list')!;
+    let filtered = languages;
+    let activeIdx = 0;
+
+    const close = () => {
+      overlay?.remove();
+      this.editor.focus();
+    };
+
+    const choose = (langId: string) => {
+      this.editor.setActiveLanguage(langId);
+      this.statusBar.setLanguage(langId);
+      const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
+      if (previewBtn && langId === 'markdown') previewBtn.style.display = '';
+      close();
+    };
+
+    const setActive = (idx: number) => {
+      const items = list.querySelectorAll<HTMLElement>('.command-palette-item');
+      items.forEach((el, i) => el.classList.toggle('active', i === idx));
+      activeIdx = idx;
+      items[idx]?.scrollIntoView({ block: 'nearest' });
+    };
+
+    const renderList = (items: typeof languages) => {
+      filtered = items;
+      activeIdx = items.length > 0 ? 0 : -1;
+      list.innerHTML = items.length === 0
+        ? '<div class="command-palette-no-results">No languages match</div>'
+        : items.map((lang, i) => `
+          <div class="command-palette-item${i === 0 ? ' active' : ''}" data-index="${i}">
+            <span class="command-palette-item-label">${this.escapeHtml(lang.label)}</span>
+            <span class="command-palette-item-shortcut">${this.escapeHtml(lang.id === activeLang ? `${lang.id} (current)` : lang.id)}</span>
+          </div>`).join('');
+
+      list.querySelectorAll<HTMLElement>('.command-palette-item').forEach((el) => {
+        el.addEventListener('mouseenter', () => setActive(Number(el.dataset.index)));
+        el.addEventListener('click', () => {
+          const lang = filtered[Number(el.dataset.index)];
+          if (lang) choose(lang.id);
+        });
+      });
+    };
+
+    input.addEventListener('input', () => {
+      const q = input.value.trim().toLowerCase();
+      renderList(
+        q
+          ? languages.filter((l) => l.label.toLowerCase().includes(q) || l.id.toLowerCase().includes(q))
+          : languages,
+      );
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { close(); e.preventDefault(); return; }
+      if (e.key === 'Enter') {
+        const lang = filtered[activeIdx];
+        if (lang) choose(lang.id);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'ArrowDown') { setActive(Math.min(activeIdx + 1, filtered.length - 1)); e.preventDefault(); }
+      if (e.key === 'ArrowUp') { setActive(Math.max(activeIdx - 1, 0)); e.preventDefault(); }
+    });
+
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+    renderList(languages);
+    requestAnimationFrame(() => input.focus());
+  }
+
+  private openEditorPicker(filePath: string | null = this.tabs.getActivePath()): void {
+    if (!filePath) return;
+    const tab = this.tabs.getTabs().find((t) => t.path === filePath);
+    const displayName = tab?.name ?? basename(filePath);
+
+    const editors: Array<{
+      id: string;
+      label: string;
+      tag?: string;
+      detail: string;
+      action: () => void;
+    }> = [
+      {
+        id: 'text',
+        label: 'Text Editor',
+        tag: this.mdPreview.isVisible() ? 'Default' : 'Active and Default',
+        detail: 'Built-in',
+        action: () => {
+          this.dismissedUntitledHints.add(filePath);
+          this.untitledHint.hide();
+          this.mdPreview.hide();
+          this.browserView.hide();
+          this.binaryView.hide();
+          this.editor.show();
+          this.editor.focus();
+        },
+      },
+      {
+        id: 'markdown',
+        label: 'Markdown Preview',
+        tag: this.mdPreview.isVisible() ? 'Active' : undefined,
+        detail: 'Built-in',
+        action: () => {
+          this.dismissedUntitledHints.add(filePath);
+          this.untitledHint.hide();
+          this.editor.setActiveLanguage('markdown');
+          this.statusBar.setLanguage('markdown');
+          const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
+          if (previewBtn) previewBtn.style.display = '';
+          const content = this.editor.getContent(filePath) ?? '';
+          this.mdPreview.show(content, displayName, filePath);
+        },
+      },
+      {
+        id: 'browser',
+        label: 'HTML Browser Preview',
+        detail: 'Built-in',
+        action: () => {
+          this.dismissedUntitledHints.add(filePath);
+          this.untitledHint.hide();
+          this.editor.setActiveLanguage('html');
+          this.statusBar.setLanguage('HTML');
+          this.mdPreview.hide();
+          this.editor.hide();
+          void this.browserView.show(filePath);
+        },
+      },
+      {
+        id: 'language',
+        label: 'Select a Language…',
+        detail: 'Change Language Mode (Ctrl+K M)',
+        action: () => this.openLanguagePicker(),
+      },
+    ];
+
+    document.getElementById('editor-picker')?.remove();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'editor-picker';
+    overlay.className = 'command-palette editor-picker-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', `Select editor for '${displayName}'`);
+    overlay.innerHTML = `
+      <div class="command-palette-box editor-picker-box">
+        <div class="command-palette-input-row editor-picker-input-row">
+          <div class="editor-picker-input-wrap">
+            <input type="text" id="editor-picker-input" placeholder="Select editor for '${this.escapeHtml(displayName)}'" spellcheck="false" autocomplete="off" aria-label="Editor search" />
+          </div>
+        </div>
+        <div id="editor-picker-list" role="listbox"></div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const input = overlay.querySelector<HTMLInputElement>('#editor-picker-input')!;
+    const list = overlay.querySelector<HTMLElement>('#editor-picker-list')!;
+    let filtered = editors;
+    let activeIdx = 0;
+
+    const close = () => {
+      overlay.remove();
+    };
+
+    const choose = (index: number) => {
+      const selected = filtered[index];
+      close();
+      selected?.action();
+    };
+
+    const setActive = (idx: number) => {
+      const items = list.querySelectorAll<HTMLElement>('.editor-picker-item');
+      items.forEach((el, i) => el.classList.toggle('active', i === idx));
+      activeIdx = idx;
+      items[idx]?.scrollIntoView({ block: 'nearest' });
+    };
+
+    const renderList = (items: typeof editors) => {
+      filtered = items;
+      activeIdx = items.length > 0 ? 0 : -1;
+      list.innerHTML = items.length === 0
+        ? '<div class="command-palette-no-results">No editors match</div>'
+        : items.map((item, i) => `
+          <div class="editor-picker-item${i === 0 ? ' active' : ''}" data-index="${i}" role="option" aria-selected="${i === 0}">
+            <div class="editor-picker-item-top">
+              <span class="editor-picker-item-title">${this.escapeHtml(item.label)}</span>
+              ${item.tag ? `<span class="editor-picker-item-tag">${this.escapeHtml(item.tag)}</span>` : ''}
+            </div>
+            <div class="editor-picker-item-detail">${this.escapeHtml(item.detail)}</div>
+          </div>`).join('');
+
+      list.querySelectorAll<HTMLElement>('.editor-picker-item').forEach((el) => {
+        el.addEventListener('mouseenter', () => setActive(Number(el.dataset.index)));
+        el.addEventListener('click', () => choose(Number(el.dataset.index)));
+      });
+    };
+
+    input.addEventListener('input', () => {
+      const q = input.value.trim().toLowerCase();
+      renderList(
+        q
+          ? editors.filter((item) =>
+              item.label.toLowerCase().includes(q) ||
+              item.detail.toLowerCase().includes(q) ||
+              (item.tag?.toLowerCase().includes(q) ?? false))
+          : editors,
+      );
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { close(); this.editor.focus(); e.preventDefault(); return; }
+      if (e.key === 'Enter') {
+        if (activeIdx >= 0) choose(activeIdx);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'ArrowDown') { setActive(Math.min(activeIdx + 1, filtered.length - 1)); e.preventDefault(); }
+      if (e.key === 'ArrowUp') { setActive(Math.max(activeIdx - 1, 0)); e.preventDefault(); }
+    });
+
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) {
+        close();
+        this.editor.focus();
+      }
+    });
+
+    renderList(editors);
+    requestAnimationFrame(() => input.focus());
+  }
+
+  private openUntitledAsMarkdown(): void {
+    const active = this.tabs.getActivePath();
+    if (!active) return;
+    this.dismissedUntitledHints.add(active);
+    this.untitledHint.hide();
+    this.editor.setActiveLanguage('markdown');
+    this.statusBar.setLanguage('markdown');
+    const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
+    if (previewBtn) previewBtn.style.display = '';
+    const content = this.editor.getContent(active) ?? '';
+    const name = active.split(/[/\\]/).pop() ?? 'Untitled';
+    this.mdPreview.toggle(content, name, active);
+  }
+
+  private isVirtualUntitledPath(filePath: string | null): boolean {
+    return Boolean(filePath && filePath.startsWith('untitled:'));
+  }
+
+  private isUntitledFilePath(filePath: string | null): boolean {
+    if (!filePath) return false;
+    return this.isVirtualUntitledPath(filePath) || /^untitled-\d+\.txt$/i.test(basename(filePath));
+  }
+
+  private updateUntitledHint(activePath: string | null = this.tabs.getActivePath()): void {
+    if (
+      !activePath ||
+      !this.isUntitledFilePath(activePath) ||
+      this.dismissedUntitledHints.has(activePath) ||
+      this.mdPreview.isVisible() ||
+      (this.editor.getContent(activePath) ?? '').length > 0
+    ) {
+      this.untitledHint.hide();
+      return;
+    }
+    this.untitledHint.show();
   }
 
   /** Shell-safe user message (Write-Host breaks in CMD). */
@@ -2093,6 +2435,9 @@ class NexusApp {
       this.idleEasterEgg.setEnabled(this.settings.easterEggEnabled ?? true);
       if (partial.showHiddenFiles !== undefined) {
         void this.explorer.setShowHidden(this.settings.showHiddenFiles);
+      }
+      if (partial.iconTheme !== undefined) {
+        this.applyActiveIconTheme();
       }
       this.terminal.applySettings(this.settings);
       this.chatPanel.updateSettings();
@@ -2215,7 +2560,7 @@ class NexusApp {
           // File had unsaved changes when app closed (Hot Exit)
           try {
             let baseDiskContent = '';
-            if (!draft.isUntitled) {
+            if (!draft.isUntitled && !this.isVirtualUntitledPath(tabInfo.path)) {
               try {
                 baseDiskContent = await window.electronAPI.readFile(tabInfo.path);
               } catch {
@@ -2231,6 +2576,11 @@ class NexusApp {
           } catch (err) {
             console.warn('[SessionManager] Failed to restore draft for', tabInfo.path, err);
           }
+        } else if (this.isVirtualUntitledPath(tabInfo.path)) {
+          // Empty virtual untitled tab — restore in memory without creating a file on disk
+          this.originalContent.set(tabInfo.path, '');
+          this.tabs.openTab(tabInfo.path);
+          await this.showTextTab(tabInfo.path, '');
         } else {
           // Saved / Clean tab
           try {
@@ -2330,6 +2680,55 @@ class NexusApp {
   private refreshExtensionLists(): void {
     const installed = this.vsixStore.getExtensions();
     this.extensionsView.setInstalledExtensions(installed);
+    const iconThemes = this.vsixStore.getIconThemes().map((theme) => ({
+      id: theme.id,
+      label: theme.label,
+    }));
+    this.settingsPanel?.setIconThemes(iconThemes);
+    this.settingsPanel?.setInstalledExtensions(
+      installed.map((entry) => ({
+        id: entry.manifest.id,
+        name: entry.manifest.name,
+        version: entry.manifest.version,
+        description: entry.manifest.description,
+        author: entry.manifest.author,
+        iconUrl: entry.iconUrl,
+        path: entry.path,
+        paths: entry.paths,
+        scope: entry.scope,
+        iconThemeCount: entry.iconThemes.length,
+      })),
+    );
+    this.applyActiveIconTheme();
+  }
+
+  private async uninstallExtensionFromSettings(extension: InstalledExtensionSummary): Promise<void> {
+    const result = await this.vsixStore.uninstallExtension(extension.id, this.pluginHost);
+    const settingsPatch: Partial<AppSettings> = {};
+    if (this.settings.iconTheme && result.removedIconThemeIds.includes(this.settings.iconTheme)) {
+      settingsPatch.iconTheme = 'default';
+    }
+    if (result.removedThemeId && this.settings.theme === result.removedThemeId) {
+      settingsPatch.theme = 'dark';
+    }
+    if (Object.keys(settingsPatch).length > 0) {
+      await this.applySettings(settingsPatch);
+    }
+
+    const detailPath = `__nexcode_extension__/${encodeURIComponent(extension.id)}`;
+    const existingDetail = this.extensionDetails.get(detailPath);
+    if (existingDetail) {
+      this.extensionDetails.set(detailPath, { ...existingDetail, installed: false });
+    }
+    this.refreshExtensionLists();
+  }
+
+  private applyActiveIconTheme(): void {
+    const selected = this.settings.iconTheme ?? 'default';
+    setActiveIconTheme(this.vsixStore.getIconTheme(selected));
+    this.explorer?.refreshIcons();
+    this.tabs?.refreshIcons();
+    this.gitPanel?.refreshIcons();
   }
 
   private async installMarketplaceExtension(extension: MarketplaceExtensionResult): Promise<void> {
@@ -2353,6 +2752,7 @@ class NexusApp {
 
     this.welcome.hide();
     this.editor.hide();
+    this.untitledHint.hide();
     this.binaryView.hide();
     this.editorBanner.hide();
     this.mdPreview.hide();
@@ -2393,6 +2793,13 @@ class NexusApp {
         </div>
       </div>
     `;
+    view.querySelector<HTMLImageElement>('.extension-detail-icon')?.addEventListener('error', (event) => {
+      const img = event.currentTarget as HTMLImageElement;
+      const fallback = document.createElement('div');
+      fallback.className = 'extension-detail-icon extension-icon-fallback';
+      fallback.textContent = '◇';
+      img.replaceWith(fallback);
+    }, { once: true });
     view.querySelector('[data-action="open-marketplace"]')?.addEventListener('click', () => {
       void window.electronAPI.openExternal(marketplaceUrl);
     });
@@ -2434,16 +2841,24 @@ class NexusApp {
   }
 
   private async newUntitledFile(): Promise<void> {
-    const base = this.workspacePath ?? await window.electronAPI.getHomePath();
+    const existingPaths = new Set(this.tabs.getTabs().map((t) => t.path));
     let i = 1;
-    let path = joinPath(base, `untitled-${i}.txt`);
-    while (await window.electronAPI.exists(path)) {
+    let virtualPath = `untitled:Untitled-${i}`;
+    while (existingPaths.has(virtualPath)) {
       i++;
-      path = joinPath(base, `untitled-${i}.txt`);
+      virtualPath = `untitled:Untitled-${i}`;
     }
-    console.trace('[WRITE FILE - newUntitledFile]', path);
-    await window.electronAPI.writeFile(path, '');
-    await this.openFile(path);
+
+    // Purely in-memory tab — never create a file on disk until the user explicitly saves.
+    this.originalContent.set(virtualPath, '');
+    this.tabs.openTab(virtualPath);
+    document.getElementById('extension-detail-view')?.classList.add('hidden');
+    document.getElementById('settings-view')?.classList.add('hidden');
+    const splitRoot = document.getElementById('editor-split-root');
+    if (splitRoot) splitRoot.style.display = '';
+    this.welcome.hide();
+    await this.showTextTab(virtualPath, '');
+    this.syncSessionState();
   }
 
   private async openFile(path: string, forceText = false): Promise<void> {
@@ -2548,11 +2963,20 @@ class NexusApp {
     const btn = document.getElementById('btn-run') as HTMLButtonElement | null;
     if (!btn) return;
     const isExtensionPage = Boolean(path?.startsWith('__nexcode_extension__/'));
-    const isInternal = this.releaseNotes.isReleaseNotesPath(path) || isExtensionPage;
+    const isVirtual = this.isVirtualUntitledPath(path);
+    const isInternal = this.releaseNotes.isReleaseNotesPath(path) || isExtensionPage || isVirtual;
     const isBinary = Boolean(path && this.binaryMeta.has(path) && !this.forceTextOpen.has(path));
     btn.disabled = isInternal || isBinary;
     btn.classList.toggle('is-disabled', isInternal || isBinary);
-    btn.title = isExtensionPage ? 'Cannot run extension details' : isInternal ? 'Cannot run internal pages' : isBinary ? 'Cannot run binary files' : 'Run file (F5)';
+    btn.title = isExtensionPage
+      ? 'Cannot run extension details'
+      : isVirtual
+        ? 'Save this file before running'
+        : isInternal
+          ? 'Cannot run internal pages'
+          : isBinary
+            ? 'Cannot run binary files'
+            : 'Run file (F5)';
   }
 
   private async showTextTab(path: string, content: string, checkUnicode = false): Promise<void> {
@@ -2572,7 +2996,7 @@ class NexusApp {
     if (previewBtn) previewBtn.style.display = isMarkdown ? '' : 'none';
     if (isMarkdown && this.mdPreview.isVisible()) {
       const filename = path.split(/[\/\\]/).pop() ?? '';
-      this.mdPreview.update(content);
+      this.mdPreview.update(content, path);
       this.mdPreview.setTitle(filename);
     } else if (!isMarkdown) {
       this.mdPreview.hide();
@@ -2587,6 +3011,7 @@ class NexusApp {
     } else if (!checkUnicode || this.unicodeHighlightDisabled) {
       this.editorBanner.hide();
     }
+    this.updateUntitledHint(path);
   }
 
   /** Show the built-in Open VSX extension marketplace. */
@@ -2600,6 +3025,7 @@ class NexusApp {
     document.getElementById('editor-split-root')!.style.display = '';
     this.welcome.hide();
     this.editor.hide();
+    this.untitledHint.hide();
     this.binaryView.hide();
     this.editorBanner.hide();
     this.mdPreview.hide();
@@ -2642,6 +3068,7 @@ class NexusApp {
     // Special tabs (release notes, welcome) and non-dirty files can close immediately
     if (this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH || path.startsWith('__nexcode_extension__/')) return true;
     if (!this.dirtyFiles.has(path)) return true;
+    if (this.isVirtualUntitledPath(path) && (this.editor.getContent(path) ?? '').length === 0) return true;
 
     // Cancel any pending auto-save and suspend further auto-saves while dialog is open
     this.editor.cancelAutoSave();
@@ -2649,7 +3076,9 @@ class NexusApp {
 
     // Show a custom modal dialog asking what to do
     return new Promise<boolean>((resolve) => {
-      const filename = path.split(/[/\\]/).pop() ?? path;
+      const filename = this.isVirtualUntitledPath(path)
+        ? path.slice('untitled:'.length)
+        : path.split(/[/\\]/).pop() ?? path;
       const existing = document.getElementById('unsaved-changes-dialog');
       if (existing) existing.remove();
 
@@ -2684,6 +3113,11 @@ class NexusApp {
 
       overlay.querySelector('[data-action="save"]')?.addEventListener('click', async () => {
         cleanup();
+        if (this.isVirtualUntitledPath(path)) {
+          const saved = await this.saveActiveFileAs(path);
+          resolve(saved);
+          return;
+        }
         await this.saveFile(path, false);
         resolve(true);
       });
@@ -2691,17 +3125,19 @@ class NexusApp {
       overlay.querySelector('[data-action="discard"]')?.addEventListener('click', () => {
         console.log('[DISCARD]', path);
 
-        // Restore file to its last-saved content (undo auto-save)
-        const saved = this.originalContent.get(path);
-        if (saved !== undefined) {
-          // Write back original content to disk
-          void window.electronAPI.writeFile(path, saved).then(() => {
-            console.log('[RESTORE FILE]', path);
-          });
-          // Restore editor model content so the tab shows original
-          this.editor.updateFileContent(path, saved);
-          // Update snapshot to match restored content
-          void this.updateFileSnapshot(path);
+        if (!this.isVirtualUntitledPath(path)) {
+          // Restore file to its last-saved content (undo auto-save)
+          const saved = this.originalContent.get(path);
+          if (saved !== undefined) {
+            // Write back original content to disk
+            void window.electronAPI.writeFile(path, saved).then(() => {
+              console.log('[RESTORE FILE]', path);
+            });
+            // Restore editor model content so the tab shows original
+            this.editor.updateFileContent(path, saved);
+            // Update snapshot to match restored content
+            void this.updateFileSnapshot(path);
+          }
         }
 
         this.dirtyFiles.delete(path);
@@ -2729,7 +3165,100 @@ class NexusApp {
   }
 
   private onTabContextMenu(path: string, x: number, y: number): void {
-    const menuItems = this.renameService.getTabContextMenuItems(path, x, y);
+    const allTabs = this.tabs.getTabs();
+    const tabIdx = allTabs.findIndex((t) => t.path === path);
+    const isSpecial =
+      this.releaseNotes.isReleaseNotesPath(path) ||
+      path === WELCOME_TAB_PATH ||
+      path === '__nexcode_settings__' ||
+      path.startsWith('__nexcode_extension__/');
+    const isVirtual = this.isVirtualUntitledPath(path);
+    const isRealFile = !isSpecial && !isVirtual;
+    const isPinned = this.tabs.isPinned(path);
+
+    const hasOthersToClose = allTabs.some((t) => t.path !== path && !t.pinned);
+    const hasRightToClose = tabIdx >= 0 && allTabs.slice(tabIdx + 1).some((t) => !t.pinned);
+    const hasSavedToClose = allTabs.some((t) => !t.dirty && !t.pinned);
+
+    const workspaceNorm = this.workspacePath?.replace(/\\/g, '/').replace(/\/+$/, '') ?? '';
+    const pathNorm = path.replace(/\\/g, '/');
+    const isInWorkspace = Boolean(workspaceNorm && pathNorm.startsWith(`${workspaceNorm}/`));
+    const relativePath = isInWorkspace ? pathNorm.slice(workspaceNorm.length + 1) : path;
+
+    const getParentDir = (filePath: string): string => {
+      const idx = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+      return idx >= 0 ? filePath.slice(0, idx) : '';
+    };
+
+    const menuItems: MenuItem[] = [
+      { label: 'Close', shortcut: 'Ctrl+W', action: () => void this.tabs.closeTab(path) },
+      { label: 'Close Others', disabled: !hasOthersToClose, action: () => void this.tabs.closeOthers(path) },
+      { label: 'Close to the Right', disabled: !hasRightToClose, action: () => void this.tabs.closeRight(path) },
+      { label: 'Close Saved', disabled: !hasSavedToClose, action: () => void this.tabs.closeSaved() },
+      { label: 'Close All', action: () => void this.tabs.closeAll() },
+      { separator: true },
+      {
+        label: isPinned ? 'Unpin Tab' : 'Pin Tab',
+        action: () => {
+          this.tabs.togglePin(path);
+          this.syncSessionState();
+        },
+      },
+      {
+        label: 'Split Editor Down',
+        disabled: isSpecial,
+        action: () => {
+          if (this.tabs.getActivePath() !== path) this.tabs.setActive(path);
+          this.editor.splitDown();
+        },
+      },
+      { separator: true },
+      {
+        label: 'Open With...',
+        disabled: isSpecial,
+        action: () => {
+          if (this.tabs.getActivePath() !== path) this.tabs.setActive(path);
+          this.openEditorPicker(path);
+        },
+      },
+      {
+        label: 'Rename',
+        disabled: !isRealFile,
+        action: () => this.tabs.startInlineRename(path),
+      },
+      { separator: true },
+      {
+        label: 'Copy Path',
+        disabled: !isRealFile,
+        action: () => {
+          void navigator.clipboard.writeText(path).catch(() => {});
+        },
+      },
+      {
+        label: 'Copy Relative Path',
+        disabled: !isRealFile || !isInWorkspace,
+        action: () => {
+          void navigator.clipboard.writeText(relativePath).catch(() => {});
+        },
+      },
+      {
+        label: 'Reveal in Explorer',
+        disabled: !isRealFile || !isInWorkspace,
+        action: () => {
+          void this.showSidebarPanel('explorer');
+          void this.explorer.revealPath(path);
+        },
+      },
+      {
+        label: 'Open Containing Folder',
+        disabled: !isRealFile,
+        action: () => {
+          const parent = getParentDir(path);
+          if (parent) void window.electronAPI.openPath(parent);
+        },
+      },
+    ];
+
     this.contextMenu.show(x, y, menuItems);
   }
 
@@ -2997,6 +3526,7 @@ class NexusApp {
     if (path === WELCOME_TAB_PATH) {
       this.welcome.show();
       this.editor.hide();
+      this.untitledHint.hide();
       this.binaryView.hide();
       this.editorBanner.hide();
       this.mdPreview.hide();
@@ -3016,7 +3546,7 @@ class NexusApp {
     }
 
     let content = this.editor.getContent(path);
-    if (!content) {
+    if (!content && !this.isVirtualUntitledPath(path)) {
       if (this.forceTextOpen.has(path)) {
         content = await window.electronAPI.readFile(path);
       } else {
@@ -3035,19 +3565,33 @@ class NexusApp {
   }
 
   private onEditorChange(path: string): void {
+    const content = this.editor.getContent(path);
+    const isVirtualEmpty = this.isVirtualUntitledPath(path) && content.length === 0;
+    if (isVirtualEmpty) {
+      this.dirtyFiles.delete(path);
+      this.tabs.setDirty(path, false);
+      this.sessionManager.removeDraft(path);
+      this.syncSessionState();
+      if (path === this.tabs.getActivePath()) this.updateUntitledHint(path);
+      return;
+    }
+
     this.dirtyFiles.add(path);
     this.tabs.setDirty(path, true);
-    const content = this.editor.getContent(path);
+    if (content.length > 0 && path === this.tabs.getActivePath()) {
+      this.untitledHint.hide();
+    }
     const original = this.originalContent.get(path);
     const tab = this.tabs.getTabs().find((t) => t.path === path);
     const name = tab?.name || path.split(/[/\\]/).pop() || 'untitled';
-    const isUntitled = /untitled-\d+\.txt$/i.test(name);
+    const isUntitled = this.isUntitledFilePath(path);
     this.sessionManager.saveDraft(path, name, content, original, isUntitled);
     this.syncSessionState();
     void this.refreshOutline();
   }
 
   private onAutoSave(path: string, _value: string): void {
+    if (this.isVirtualUntitledPath(path)) return;
     if (this.binaryMeta.has(path) && !this.forceTextOpen.has(path)) return;
     if (this.settings.autoSave && !this.autoSaveSuspended) void this.saveFile(path, false);
   }
@@ -3056,6 +3600,10 @@ class NexusApp {
     const path = this.tabs.getActivePath();
     if (!path || this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH) return;
     if (this.binaryMeta.has(path) && !this.forceTextOpen.has(path)) return;
+    if (this.isVirtualUntitledPath(path)) {
+      await this.saveActiveFileAs(path);
+      return;
+    }
     await this.saveFile(path, true);
   }
 
@@ -3064,17 +3612,19 @@ class NexusApp {
    * - Always prompts for a destination via the native save dialog.
    * - Writes content to the chosen path, then re-binds the active tab/model
    *   to the new path (the old path's tab and dirty state is dropped).
-   * - If the old tab was newUntitled, the empty stub on disk is cleaned up.
+   * - If the old tab was a legacy untitled stub on disk, it is cleaned up.
    */
-  private async saveActiveFileAs(): Promise<void> {
-    const oldPath = this.tabs.getActivePath();
-    if (!oldPath || this.releaseNotes.isReleaseNotesPath(oldPath) || oldPath === WELCOME_TAB_PATH) return;
-    if (this.binaryMeta.has(oldPath) && !this.forceTextOpen.has(oldPath)) return;
+  private async saveActiveFileAs(explicitPath?: string): Promise<boolean> {
+    const oldPath = explicitPath ?? this.tabs.getActivePath();
+    if (!oldPath || this.releaseNotes.isReleaseNotesPath(oldPath) || oldPath === WELCOME_TAB_PATH) return false;
+    if (this.binaryMeta.has(oldPath) && !this.forceTextOpen.has(oldPath)) return false;
 
     // Suggest a sensible default file name based on the current path.
-    const defaultName = oldPath.split(/[/\\]/).pop() ?? 'untitled.txt';
+    const defaultName = this.isVirtualUntitledPath(oldPath)
+      ? `${oldPath.slice('untitled:'.length)}.txt`
+      : oldPath.split(/[/\\]/).pop() ?? 'untitled.txt';
     const newPath = await window.electronAPI.saveFile(defaultName);
-    if (!newPath || newPath === oldPath) return;
+    if (!newPath || newPath === oldPath) return false;
 
     const content = this.editor.getContent(oldPath);
     console.trace('[WRITE FILE - saveActiveFileAs]', newPath);
@@ -3086,20 +3636,20 @@ class NexusApp {
     // the new path with the just-written content. This is simpler and more
     // robust than mutating model URIs in place.
     const wasActiveTab = this.tabs.getActivePath() === oldPath;
-    this.tabs.closeTab(oldPath);
     this.dirtyFiles.delete(oldPath);
     this.originalContent.delete(oldPath);
     this.fileSnapshots.delete(oldPath);
     this.sessionManager.removeDraft(oldPath);
     this.sessionManager.removeDraft(newPath);
+    await this.tabs.closeTab(oldPath);
+    this.editor.disposeFile(oldPath);
     this.syncSessionState();
 
     await this.openFile(newPath);
     if (wasActiveTab) this.tabs.setActive(newPath);
 
-    // Clean up the stub file left behind by newUntitledFile when the user
-    // immediately chooses "Save As" on a brand-new tab.
-    if (oldPath !== newPath && /untitled-\d+\.txt$/.test(basename(oldPath))) {
+    // Clean up any legacy stub file left behind on disk by older versions.
+    if (!this.isVirtualUntitledPath(oldPath) && oldPath !== newPath && /untitled-\d+\.txt$/.test(basename(oldPath))) {
       try { await window.electronAPI.unlink(oldPath); } catch { /* ignore */ }
     }
 
@@ -3113,6 +3663,7 @@ class NexusApp {
     void this.explorer.refreshGitDecorations();
     if (this.workspacePath) void this.explorer.refresh();
     this.pluginHost.emit('fileSaved', newPath);
+    return true;
   }
 
   /** Load recent-files list from main process (newest first). */
@@ -3128,7 +3679,7 @@ class NexusApp {
   private async pushRecent(path: string): Promise<void> {
     if (!path) return;
     if (this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH) return;
-    if (/untitled-\d+\.txt$/.test(basename(path))) return;
+    if (this.isVirtualUntitledPath(path) || /untitled-\d+\.txt$/.test(basename(path))) return;
     try {
       this.recentFilesCache = await window.electronAPI.pushRecentFile(path);
       this.recentFilesCacheAt = Date.now();
@@ -3284,6 +3835,10 @@ class NexusApp {
   private async saveFile(path: string, showFeedback: boolean): Promise<void> {
     // Respect autoSave suspension — don't save if user has been asked about unsaved changes
     if (this.autoSaveSuspended) return;
+    if (this.isVirtualUntitledPath(path)) {
+      if (showFeedback) await this.saveActiveFileAs(path);
+      return;
+    }
     if (!this.dirtyFiles.has(path)) return;
     const content = this.editor.getContent(path);
     console.trace('[WRITE FILE - saveFile]', path);
@@ -3325,10 +3880,16 @@ class NexusApp {
     this.forceTextOpen.delete(path);
     this.fileSnapshots.delete(path);
     this.dirtyFiles.delete(path);
+    this.dismissedUntitledHints.delete(path);
+    if (this.isVirtualUntitledPath(path)) {
+      this.originalContent.delete(path);
+      this.editor.disposeFile(path);
+    }
     this.sessionManager.removeDraft(path);
     this.syncSessionState();
     if (!this.tabs.hasTabs()) {
       this.editor.hide();
+      this.untitledHint.hide();
       this.binaryView.hide();
       this.editorBanner.hide();
       this.welcome.show();
@@ -3424,7 +3985,7 @@ class NexusApp {
   }
 
   private async updateFileSnapshot(path: string): Promise<void> {
-    if (this.releaseNotes.isReleaseNotesPath(path)) return;
+    if (this.releaseNotes.isReleaseNotesPath(path) || this.isVirtualUntitledPath(path)) return;
     const stat = await this.safeStat(path);
     if (!stat || stat.isDirectory) return;
     this.fileSnapshots.set(path, { size: stat.size, mtimeMs: stat.mtimeMs });
@@ -3464,6 +4025,7 @@ class NexusApp {
       if (active === WELCOME_TAB_PATH) {
         this.welcome.show();
         this.editor.hide();
+        this.untitledHint.hide();
         this.binaryView.hide();
         this.editorBanner.hide();
         this.mdPreview.hide();
@@ -3473,15 +4035,18 @@ class NexusApp {
         this.statusBar.setInternalPage('Welcome');
         this.updateRunButtonForActiveTab();
       } else if (active?.startsWith('__nexcode_extension__/')) {
+        this.untitledHint.hide();
         this.showExtensionDetailsTab(active);
       } else {
         this.welcome.hide();
 
         if (active && this.binaryMeta.has(active) && !this.forceTextOpen.has(active)) {
+          this.untitledHint.hide();
           this.showBinaryTab(active);
           this.mdPreview.hide();
           this.browserView.hide();
         } else if (this.releaseNotes.isReleaseNotesPath(active)) {
+          this.untitledHint.hide();
           this.editor.hide();
           this.binaryView.hide();
           this.editorBanner.hide();
@@ -3497,6 +4062,7 @@ class NexusApp {
           if (!isMarkdown) {
             this.mdPreview.hide();
           }
+          this.updateUntitledHint(active ?? null);
         }
       }
     } else {
@@ -3505,6 +4071,7 @@ class NexusApp {
       if (splitRoot) splitRoot.style.display = '';
       this.welcome.show();
       this.editor.hide();
+      this.untitledHint.hide();
       this.binaryView.hide();
       this.releaseNotes.hide();
       this.mdPreview.hide();

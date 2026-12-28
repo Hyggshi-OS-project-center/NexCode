@@ -20,6 +20,7 @@ export interface OpenTab {
   name: string;
   dirty: boolean;
   pinned?: boolean;
+  preview?: boolean;
 }
 
 type TabEvent = 'select' | 'close';
@@ -81,7 +82,8 @@ export class TabManager {
     this.listeners.get(event)?.forEach((fn) => fn(path));
   }
 
-  openTab(path: string): void {
+  openTab(path: string, options?: { preview?: boolean }): void {
+    const isPreview = Boolean(options?.preview);
     const fileBase = path.split(/[/\\]/).pop() ?? path;
     const virtualUntitledMatch = /^untitled:(Untitled-\d+)$/i.exec(path);
     const untitledMatch = /^untitled-(\d+)\.txt$/i.exec(fileBase);
@@ -100,11 +102,32 @@ export class TabManager {
                     ? `Untitled-${untitledMatch[1]}`
                     : fileBase;
     const existing = this.tabs.find((t) => t.path === path);
-    if (!existing) {
-      this.tabs.push({ path, name, dirty: false });
+    if (existing) {
+      if (!isPreview && existing.preview) {
+        existing.preview = false;
+      }
+    } else if (isPreview) {
+      const previewIdx = this.tabs.findIndex((t) => t.preview && !t.dirty && !t.pinned);
+      if (previewIdx >= 0) {
+        const replacedPath = this.tabs[previewIdx].path;
+        this.tabs[previewIdx] = { path, name, dirty: false, preview: true };
+        this.emit('close', replacedPath);
+      } else {
+        this.tabs.push({ path, name, dirty: false, preview: true });
+      }
+    } else {
+      this.tabs.push({ path, name, dirty: false, preview: false });
     }
     this.activePath = path;
     this.render();
+  }
+
+  keepTab(path: string): void {
+    const tab = this.tabs.find((t) => t.path === path);
+    if (tab && tab.preview) {
+      tab.preview = false;
+      this.render();
+    }
   }
 
   async closeTab(path: string): Promise<void> {
@@ -132,6 +155,9 @@ export class TabManager {
     const tab = this.tabs.find((t) => t.path === path);
     if (tab) {
       tab.dirty = dirty;
+      if (dirty && tab.preview) {
+        tab.preview = false;
+      }
       this.render();
     }
   }
@@ -166,6 +192,9 @@ export class TabManager {
     if (idx < 0) return false;
     const tab = this.tabs[idx];
     tab.pinned = !tab.pinned;
+    if (tab.pinned && tab.preview) {
+      tab.preview = false;
+    }
     // Keep pinned tabs grouped on the left, preserving relative order.
     this.tabs.splice(idx, 1);
     const firstUnpinned = this.tabs.findIndex((t) => !t.pinned);
@@ -415,7 +444,7 @@ export class TabManager {
 
     this.tabs.forEach((tab, idx) => {
       const el = document.createElement('div');
-      el.className = `editor-tab${tab.path === this.activePath ? ' active' : ''}${tab.dirty ? ' dirty' : ''}${tab.pinned ? ' pinned' : ''}`;
+      el.className = `editor-tab${tab.path === this.activePath ? ' active' : ''}${tab.dirty ? ' dirty' : ''}${tab.pinned ? ' pinned' : ''}${tab.preview ? ' preview' : ''}`;
       el.draggable = true;
       el.dataset.tabIdx = String(idx);
       el.dataset.path = tab.path;
@@ -444,6 +473,13 @@ export class TabManager {
         } else {
           this.setActive(tab.path);
         }
+      });
+
+      // Double-click to keep/promote a preview tab (switch from italic to upright)
+      el.addEventListener('dblclick', (e) => {
+        if ((e.target as HTMLElement).classList.contains('tab-close')) return;
+        e.stopPropagation();
+        this.keepTab(tab.path);
       });
 
       // Middle-click to close

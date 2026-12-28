@@ -14,7 +14,7 @@ import type { MenuItem } from '../contextmenu/ContextMenu';
 import { bindReliableTextFocus } from '../../utils/textInputFocus';
 import { downloadSingleFile, downloadFolderAsZip, exportWorkspaceAsZip, importZipArchive } from '../../utils/webZipExport';
 
-export type FileOpenHandler = (path: string) => void;
+export type FileOpenHandler = (path: string, preview?: boolean) => void;
 export type FileRenameHandler = (oldPath: string, newPath: string, isDirectory: boolean) => void;
 
 type GitDecoration = {
@@ -612,7 +612,14 @@ export class Explorer {
           this.selectedPath = entry.path;
           document.querySelectorAll('.tree-item.active').forEach((el) => el.classList.remove('active'));
           row.classList.add('active');
-          this.onOpenFile(entry.path);
+          this.onOpenFile(entry.path, true);
+        });
+        row.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          this.selectedPath = entry.path;
+          document.querySelectorAll('.tree-item.active').forEach((el) => el.classList.remove('active'));
+          row.classList.add('active');
+          this.onOpenFile(entry.path, false);
         });
         parent.appendChild(row);
       }

@@ -167,6 +167,10 @@ export class PluginHost {
     return [...this.plugins.values()];
   }
 
+  getWorkspacePath(): string | null {
+    return this.services?.getWorkspacePath() ?? null;
+  }
+
   createExtensionContext(extension: NexusPlugin, extensionPath: string): ExtensionContext {
     return {
       extension: {
@@ -273,6 +277,42 @@ export class PluginHost {
         },
         onDidChangeActiveTextEditor: (handler: (editor: TextEditor | undefined) => void) =>
           this.on('fileOpened', () => handler(activeTextEditor())),
+        createOutputChannel: (name: string) => {
+          const lines: string[] = [];
+          const log = (level: string, value: string, args: unknown[] = []) => {
+            const suffix = args.length ? ` ${args.map(String).join(' ')}` : '';
+            lines.push(value + suffix);
+            if (level === 'error') console.error(`[Extension:${name}] ${value}`, ...args);
+            else if (level === 'warn') console.warn(`[Extension:${name}] ${value}`, ...args);
+            else console.log(`[Extension:${name}] ${value}`, ...args);
+          };
+          return {
+            name,
+            append: (value: string) => {
+              lines.push(value);
+            },
+            appendLine: (value: string) => {
+              log('info', value);
+            },
+            replace: (value: string) => {
+              lines.length = 0;
+              lines.push(value);
+            },
+            clear: () => {
+              lines.length = 0;
+            },
+            show: () => undefined,
+            hide: () => undefined,
+            dispose: () => {
+              lines.length = 0;
+            },
+            trace: (message: string, ...args: unknown[]) => log('info', message, args),
+            debug: (message: string, ...args: unknown[]) => log('info', message, args),
+            info: (message: string, ...args: unknown[]) => log('info', message, args),
+            warn: (message: string, ...args: unknown[]) => log('warn', message, args),
+            error: (message: string, ...args: unknown[]) => log('error', message, args),
+          };
+        },
       },
       workspace: {
         get workspaceFolders() {

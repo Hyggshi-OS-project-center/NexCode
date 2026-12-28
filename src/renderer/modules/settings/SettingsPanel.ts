@@ -101,6 +101,7 @@ export interface InstalledExtensionSummary {
   paths: string[];
   scope: 'global' | 'workspace';
   iconThemeCount: number;
+  colorThemeCount: number;
 }
 
 const CATEGORIES: { id: SettingsCategory; label: string }[] = [
@@ -119,6 +120,7 @@ export class SettingsPanel {
   private current: AppSettings;
   private activeCategory: SettingsCategory = 'appearance';
   private iconThemes: { id: string; label: string }[] = [];
+  private colorThemes: { id: string; label: string }[] = [];
   private installedExtensions: InstalledExtensionSummary[] = [];
   private onUninstallExtension?: (extension: InstalledExtensionSummary) => Promise<void>;
   private pendingUninstallId: string | null = null;
@@ -136,6 +138,13 @@ export class SettingsPanel {
 
   setIconThemes(themes: { id: string; label: string }[]): void {
     this.iconThemes = themes;
+    if (this.activeCategory === 'appearance' && this.container.childElementCount > 0) {
+      this.render();
+    }
+  }
+
+  setColorThemes(themes: { id: string; label: string }[]): void {
+    this.colorThemes = themes;
     if (this.activeCategory === 'appearance' && this.container.childElementCount > 0) {
       this.render();
     }
@@ -996,7 +1005,20 @@ export class SettingsPanel {
   }
 
   private renderThemeOptions(selected: AppTheme): string {
-    return THEME_OPTIONS.map(o => `<option value="${o.value}" ${o.value === selected ? 'selected' : ''}>${this.escapeAttr(o.label)}</option>`).join('');
+    const builtIn = THEME_OPTIONS.map(
+      (o) => `<option value="${this.escapeAttr(o.value)}" ${o.value === selected ? 'selected' : ''}>${this.escapeAttr(o.label)}</option>`,
+    );
+    const custom = this.colorThemes.map(
+      (t) => `<option value="${this.escapeAttr(t.id)}" ${t.id === selected ? 'selected' : ''}>${this.escapeAttr(t.label)}</option>`,
+    );
+    const allValues = new Set<string>([
+      ...THEME_OPTIONS.map((o) => o.value),
+      ...this.colorThemes.map((t) => t.id),
+    ]);
+    const extra = allValues.has(selected)
+      ? ''
+      : `<option value="${this.escapeAttr(selected)}" selected>${this.escapeAttr(selected)} (not installed)</option>`;
+    return extra + [...builtIn, ...custom].join('');
   }
 
   private renderIconThemeOptions(selected: string): string {

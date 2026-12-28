@@ -39,8 +39,12 @@ import {
   gitPush,
   gitFetch,
 } from '../git/gitService';
-import { searchMarketplaceExtensions } from '../extensions/marketplaceService';
+import {
+  getMarketplaceExtensionDetails,
+  searchMarketplaceExtensions,
+} from '../extensions/marketplaceService';
 import { downloadMarketplaceExtension } from '../extensions/downloadMarketplaceExtension';
+import { extensionHostManager } from '../extensions/extensionHostManager';
 import { uninstallExtensionFile } from '../extensions/uninstallExtension';
 import { clearRecentFiles, getRecentFiles, pushRecentFile, removeRecentFile } from '../recentFiles';
 import { closeAboutWindow, getAboutWindow, showAboutWindow } from '../about/aboutWindow';
@@ -281,6 +285,41 @@ export function registerIpcHandlers(
   safeIpc.handle('extensions:downloadAndInstall', async (_e, downloadUrl: string, fileName: string) => {
     const dir = path.join(app.getPath('userData'), 'extensions');
     return downloadMarketplaceExtension(downloadUrl, fileName, dir);
+  });
+
+  extensionHostManager.setEventListener((eventPayload) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('extHost:event', eventPayload);
+    }
+  });
+
+  safeIpc.handle(
+    'extHost:activate',
+    async (_e, vsixPath: string, extensionId: string, workspacePath?: string | null) => {
+      const dir = path.join(app.getPath('userData'), 'extensions');
+      return extensionHostManager.activateExtension(vsixPath, extensionId, dir, workspacePath);
+    },
+  );
+
+  safeIpc.handle('extHost:deactivate', async (_e, extensionId: string) => {
+    await extensionHostManager.deactivateExtension(extensionId);
+  });
+
+  safeIpc.handle('extHost:executeCommand', async (_e, command: string, args?: unknown[]) => {
+    return extensionHostManager.executeCommand(command, args ?? []);
+  });
+
+  safeIpc.handle('extHost:resolveWebviewView', async (_e, viewId: string) => {
+    return extensionHostManager.resolveWebviewView(viewId);
+  });
+
+  safeIpc.handle('extHost:webviewMessage', async (_e, viewId: string, message: unknown) => {
+    await extensionHostManager.sendWebviewMessage(viewId, message);
+  });
+
+  safeIpc.handle('extHost:status', async () => {
+    return extensionHostManager.getStatus();
   });
 
   safeIpc.handle('extensions:install', async (_e, sourcePath: string) => {
@@ -675,6 +714,11 @@ export function registerIpcHandlers(
   safeIpc.handle('path:home', () => os.homedir());
   safeIpc.handle('extensions:search', async (_e, query: string, limit?: number) =>
     searchMarketplaceExtensions(query, limit),
+  );
+  safeIpc.handle(
+    'extensions:details',
+    async (_e, publisher: string, name: string, version?: string) =>
+      getMarketplaceExtensionDetails(publisher, name, version),
   );
 
   safeIpc.handle(

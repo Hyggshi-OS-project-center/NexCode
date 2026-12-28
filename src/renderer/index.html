@@ -41,8 +41,13 @@
       <button class="titlebar-menu-item" type="button" data-titlebar-menu="run">Run</button>
       <button class="titlebar-menu-item" type="button" data-titlebar-menu="terminal">Terminal</button>
       <button class="titlebar-menu-item" type="button" data-titlebar-menu="help">Help</button>
+      <button class="titlebar-menu-item titlebar-menu-more hidden" id="titlebar-menu-more" type="button" title="More" aria-label="More menus">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm5 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm5 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0z"/></svg>
+      </button>
     </nav>
-    <div class="titlebar-center" id="titlebar-path"></div>
+    <div class="titlebar-center-area">
+      <button class="titlebar-center" id="titlebar-path" type="button" title="Open Quick Access" aria-label="Open Quick Access"></button>
+    </div>
     <div class="titlebar-nav">
       <button class="titlebar-update-btn hidden" type="button" id="btn-update" aria-label="Update NexCode IDE">
         Update
@@ -131,6 +136,7 @@
           <line x1="258" y1="318" x2="258" y2="758" stroke="currentColor" stroke-width="50"/>
           <path d="M259 677.5C353 509 711.5 660.5 711.5 446" stroke="currentColor" stroke-width="50"/>
         </svg>
+        <span id="git-activity-badge" class="activity-badge hidden" aria-hidden="true"></span>
       </button>
       <!-- Chat AI: kept, with cleaner modern path -->
       <button class="activity-item" data-panel="chat" title="Chat AI" aria-label="Chat AI">
@@ -142,6 +148,13 @@
       <button class="activity-item" data-panel="debug" title="Run and Debug" aria-label="Run and Debug">
         <svg class="activity-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <path d="M14.5 8H13V6C13 5.63 12.898 5.283 12.722 4.985L13.853 3.854C14.048 3.659 14.048 3.342 13.853 3.147C13.658 2.952 13.341 2.952 13.146 3.147L12.015 4.278C11.717 4.102 11.37 4 11 4C11 2.346 9.654 1 8 1C6.346 1 5 2.346 5 4C4.63 4 4.283 4.102 3.985 4.278L2.854 3.147C2.659 2.952 2.342 2.952 2.147 3.147C1.952 3.342 1.952 3.659 2.147 3.854L3.278 4.985C3.102 5.283 3 5.63 3 6V8H1.5C1.224 8 1 8.224 1 8.5C1 8.776 1.224 9 1.5 9H3C3 10.199 3.424 11.3 4.13 12.163L2.396 13.897C2.201 14.092 2.201 14.409 2.396 14.604C2.494 14.702 2.622 14.75 2.75 14.75C2.878 14.75 3.006 14.701 3.104 14.604L4.838 12.87C5.7 13.576 6.802 14 8.001 14C9.2 14 10.301 13.576 11.164 12.87L12.898 14.604C12.996 14.702 13.124 14.75 13.252 14.75C13.38 14.75 13.508 14.701 13.606 14.604C13.801 14.409 13.801 14.092 13.606 13.897L11.872 12.163C12.578 11.301 13.002 10.199 13.002 9H14.502C14.778 9 15.002 8.776 15.002 8.5C15.002 8.224 14.778 8 14.502 8H14.5ZM8 2C9.103 2 10 2.897 10 4H6C6 2.897 6.897 2 8 2ZM12 9C12 11.206 10.206 13 8 13C5.794 13 4 11.206 4 9V6C4 5.449 4.448 5 5 5H11C11.552 5 12 5.449 12 6V9Z" fill="currentColor"/>
+        </svg>
+      </button>
+      <div id="ext-activity-bar-items" class="ext-activity-bar-items"></div>
+      <div class="activity-bar-spacer"></div>
+      <button class="activity-item activity-manage-btn" id="btn-activity-manage" type="button" title="Manage" aria-label="Manage">
+        <svg class="activity-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <path d="M9.1 4.4L8.6 2H7.4l-.5 2.4-.7.3-2-1.3-.9.8 1.3 2-.2.7-2.4.5v1.2l2.4.5.3.8-1.3 2 .8.8 2-1.3.8.3.4 2.3h1.2l.5-2.4.8-.3 2 1.3.8-.8-1.3-2 .3-.8 2.3-.4V7.4l-2.4-.5-.3-.8 1.3-2-.8-.8-2 1.3-.7-.2zM9.4 1l.5 2.4L12 2.1l2 2-1.4 2.1 2.4.4v2.8l-2.4.5L14 12l-2 2-2.1-1.4-.5 2.4H6.6l-.5-2.4L4 13.9l-2-2 1.4-2.1L1 9.4V6.6l2.4-.5L2.1 4l2-2 2.1 1.4.4-2.4h2.8zm.6 7c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zM8 9c.6 0 1-.4 1-1s-.4-1-1-1-1 .4-1 1 .4 1 1 1z"/>
         </svg>
       </button>
     </nav>
@@ -160,6 +173,7 @@
         <div id="panel-git" class="sidebar-panel hidden"></div>
         <div id="panel-debug" class="sidebar-panel hidden"></div>
         <div id="panel-settings" class="sidebar-panel hidden"></div>
+        <div id="panel-ext-view" class="sidebar-panel hidden"></div>
       </div>
     </aside>
     <div id="sidebar-resizer" class="sidebar-resizer" aria-hidden="true"></div>
@@ -176,14 +190,11 @@
           <button type="button" id="btn-md-preview" class="icon-btn" title="Toggle Markdown preview" aria-label="Toggle Markdown preview" style="display:none">
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M14 2H2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1zM2 3h12v10H2V3zm7 2h4v7H9V5zm-1 0H3v7h5V5z"/></svg>
           </button>
-          <button type="button" id="btn-extensions" class="icon-btn" title="Extension Marketplace" aria-label="Extension Marketplace">
-            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M1 3.5A1.5 1.5 0 0 1 2.5 2h3A1.5 1.5 0 0 1 7 3.5v3A1.5 1.5 0 0 1 5.5 8h-3A1.5 1.5 0 0 1 1 6.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3zm5.5.5A1.5 1.5 0 0 1 9.5 2h3A1.5 1.5 0 0 1 14 3.5v3A1.5 1.5 0 0 1 12.5 8h-3A1.5 1.5 0 0 1 8 6.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3zm-7.5 6A1.5 1.5 0 0 1 3.5 8h3A1.5 1.5 0 0 1 8 9.5v.293l.646-.647a.5.5 0 0 1 .708.708L8 11.207V12.5A1.5 1.5 0 0 1 6.5 14h-3A1.5 1.5 0 0 1 2 12.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3zm5.354-.854a.5.5 0 0 0-.708.708L10.793 11l-1.147 1.146a.5.5 0 0 0 .708.708L11.5 11.707l1.146 1.147a.5.5 0 0 0 .708-.708L12.207 11l1.147-1.146a.5.5 0 0 0-.708-.708L11.5 10.293l-1.146-1.147z"/></svg>
-          </button>
           <button type="button" id="btn-run" class="icon-btn" title="Run file (F5)" aria-label="Run file (F5)">
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M4 2.5v11l9-5.5L4 2.5z"/></svg>
           </button>
-          <button type="button" id="btn-split-down" class="icon-btn" title="Split editor down" aria-label="Split editor">
-            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M2 2.5A.5.5 0 0 1 2.5 2h11a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5v-4zm.5-.5a.5.5 0 0 0-.5.5v3h11v-3a.5.5 0 0 0-.5-.5h-11zM2 9.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 .5.5v4a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5v-4zm.5-.5a.5.5 0 0 0-.5.5v3h11v-3a.5.5 0 0 0-.5-.5h-11z"/></svg>
+          <button type="button" id="btn-split-down" class="icon-btn" title="Split Editor Right" aria-label="Split Editor Right">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M14 1H2a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1zM2 14V2h5.5v12H2zm12 0H8.5V2H14v12z"/></svg>
           </button>
         </div>
       </div>
@@ -270,6 +281,10 @@
     <button type="button" id="status-terminal" class="statusbar-btn" title="Toggle terminal">Terminal</button>
     <button type="button" id="status-trust" class="statusbar-btn" title="Manage Workspace Trust" style="display:none;"></button>
     <span id="status-branch">● NexCode</span>
+    <button type="button" id="status-problems" class="statusbar-btn status-problems-btn" title="No Problems" aria-label="Problems">
+      <span id="status-problems-errors">⊗ 0</span>
+      <span id="status-problems-warnings">△ 0</span>
+    </button>
     <span id="status-cwd" class="status-cwd" title="Terminal directory"></span>
     <span id="status-file"></span>
     <span class="status-spacer"></span>
@@ -277,7 +292,28 @@
     <span id="status-language">Plain Text</span>
     <span id="status-indent">Spaces: 2</span>
     <span id="status-theme">Dark</span>
+    <button type="button" id="status-notifications" class="statusbar-btn status-notifications-btn" title="No Notifications" aria-label="Notifications">
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+        <path d="M13.377 10.573a7.63 7.63 0 0 1-.383-2.38V6.195a5.115 5.115 0 0 0-1.268-3.446 5.138 5.138 0 0 0-3.242-1.722c-.694-.072-1.4 0-2.07.227-.67.215-1.28.574-1.794 1.053a4.923 4.923 0 0 0-1.208 1.675 5.067 5.067 0 0 0-.431 2.022v2.2a7.61 7.61 0 0 1-.383 2.37L2 12.343l.479.658h3.505c0 .526.215 1.04.586 1.412.37.37.885.586 1.412.586.526 0 1.04-.215 1.411-.586s.587-.886.587-1.412h3.505l.478-.658-.586-1.77zm-4.69 3.147a.997.997 0 0 1-.705.299.997.997 0 0 1-.706-.299.997.997 0 0 1-.3-.706h2a.997.997 0 0 1-.29.706zM3.19 12l.347-1.04a8.61 8.61 0 0 0 .443-2.765V6.004a4.06 4.06 0 0 1 .347-1.615c.227-.502.562-.945.969-1.328a4.04 4.04 0 0 1 1.435-.837 4.04 4.04 0 0 1 1.663-.18 4.14 4.14 0 0 1 2.596 1.376 4.11 4.11 0 0 1 1.005 2.775v2.008a8.63 8.63 0 0 0 .442 2.753L12.785 12H3.19z"/>
+      </svg>
+      <span id="status-notifications-badge" class="status-notifications-badge hidden"></span>
+    </button>
   </footer>
+
+  <div id="notifications-panel" class="notifications-panel hidden" role="region" aria-label="Notifications">
+    <div class="notifications-header">
+      <span id="notifications-title" class="notifications-title">NO NEW NOTIFICATIONS</span>
+      <div class="notifications-actions">
+        <button type="button" id="notifications-clear" class="notifications-action-btn" title="Clear All Notifications" aria-label="Clear All Notifications">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M10 3h3v1h-1v9l-1 1H5l-1-1V4H3V3h3V2a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1zM9 2H7v1h2V2zM5 4v9h6V4H5zm2 2h1v5H7V6zm2 0h1v5H9V6z"/></svg>
+        </button>
+        <button type="button" id="notifications-close" class="notifications-action-btn" title="Hide Notifications" aria-label="Hide Notifications">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 8.707l3.646 3.647.708-.707L8.707 8l3.647-3.646-.707-.708L8 7.293 4.354 3.646l-.707.708L7.293 8l-3.646 3.646.707.708L8 8.707z"/></svg>
+        </button>
+      </div>
+    </div>
+    <div id="notifications-list" class="notifications-list"></div>
+  </div>
 
   <menu id="context-menu" class="context-menu hidden"></menu>
 

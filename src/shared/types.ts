@@ -461,6 +461,7 @@ export type IpcChannel =
   | 'terminal:cwd'
   | 'path:home'
   | 'extensions:search'
+  | 'extensions:details'
   | 'ai:chat'
   | 'chat:list'
   | 'chat:load'
@@ -552,6 +553,17 @@ export interface MarketplaceExtensionResult {
   ratingCount: number | null;
 }
 
+export interface MarketplaceExtensionDetails {
+  readme: string | null;
+  changelog: string | null;
+  categories: string[];
+  tags: string[];
+  license: string | null;
+  repository: string | null;
+  homepage: string | null;
+  publishedDate: string | null;
+}
+
 export interface GitHubReleaseAsset {
   name: string;
   browser_download_url: string;
@@ -631,6 +643,24 @@ export interface ElectronAPI {
   downloadMarketplaceExtension: (downloadUrl: string, fileName: string) => Promise<string>;
   /** Uninstall a local or global extension package safely. */
   uninstallExtensionFile: (extensionPath: string, workspacePath?: string) => Promise<void>;
+  /** Activate a Node.js VSIX extension in the dedicated Extension Host process. */
+  extHostActivate?: (
+    vsixPath: string,
+    extensionId: string,
+    workspacePath?: string | null,
+  ) => Promise<{ ok: boolean; error?: string; commands?: string[]; extensionPath?: string }>;
+  /** Deactivate an extension running in the Node.js Extension Host process. */
+  extHostDeactivate?: (extensionId: string) => Promise<void>;
+  /** Execute a command registered in the Node.js Extension Host process. */
+  extHostExecuteCommand?: (command: string, args?: unknown[]) => Promise<unknown>;
+  /** Resolve a WebviewViewProvider registered in the Node.js Extension Host. */
+  extHostResolveWebviewView?: (viewId: string) => Promise<{ viewId: string; html: string }>;
+  /** Forward a message from a renderer webview iframe back to the Node.js Extension Host. */
+  extHostWebviewMessage?: (viewId: string, message: unknown) => Promise<void>;
+  /** Inspect Node.js Extension Host status. */
+  extHostStatus?: () => Promise<{ running: boolean; pid: number | null; activeExtensions: string[] }>;
+  /** Subscribe to events emitted by the Node.js Extension Host process. */
+  onExtHostEvent?: (callback: (payload: { event: string; payload: unknown }) => void) => () => void;
 
   saveFile: (defaultPath?: string) => Promise<string | null>;
   readDir: (dirPath: string, options?: { showHidden?: boolean }) => Promise<FileEntry[]>;
@@ -681,7 +711,14 @@ export interface ElectronAPI {
   gitPush: (cwd: string) => Promise<GitExecResult>;
   gitFetch: (cwd: string) => Promise<GitExecResult>;
   getHomePath: () => Promise<string>;
+  /** Search Open VSX Marketplace extensions. */
   searchMarketplaceExtensions: (query: string, limit?: number) => Promise<MarketplaceExtensionResult[]>;
+  /** Fetch README, CHANGELOG, and metadata for an Open VSX extension. */
+  getMarketplaceExtensionDetails: (
+    publisher: string,
+    name: string,
+    version?: string,
+  ) => Promise<MarketplaceExtensionDetails>;
   getWorkspacePath: () => Promise<string | null>;
   setWorkspacePath: (workspacePath: string | null) => Promise<void>;
   aiChat: (

@@ -8,6 +8,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell, type NativeIma
 import fs from 'fs';
 import path from 'path';
 import { registerIpcHandlers, shutdownTerminals } from './ipc/handlers';
+import { extensionHostManager } from './extensions/extensionHostManager';
 import { getAboutWindow } from './about/aboutWindow';
 import { getEasterEggWindow } from './easterEgg/easterEggWindow';
 import {
@@ -565,6 +566,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   shutdownTerminals();
+  void extensionHostManager.shutdown();
   if (viteDevServer) {
     void viteDevServer.then((server) => {
       void server.close();

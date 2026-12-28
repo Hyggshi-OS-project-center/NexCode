@@ -3,9 +3,9 @@
 **Project:** NexCode IDE  
 **License:** HOSL-1.3  
 **Maintained by:** Hyggshi OS (NexCode)  
-**Document version:** 1.0.0  
-**Date published:** 2026-06-29  
-**Applies to versions:** v3.0.0 and later
+**Document version:** 1.1.0  
+**Date published:** 2026-12-27  
+**Applies to versions:** v4.3.0 and later
 
 > This document defines the Core Feature Set referenced in Section 1(g) of the HOSL-1.3 license.  
 > Any Competing Web Service determination under Section 1(f) shall be evaluated against this list,  

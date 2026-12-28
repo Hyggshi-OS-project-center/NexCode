@@ -21,6 +21,12 @@ export class GitPanel {
   private isChangesCollapsed = false;
   private isGraphCollapsed = false;
   private commitMessage = '';
+  private viewMode: 'list' | 'tree' = 'list';
+  private sortMode: 'path' | 'name' | 'status' = 'path';
+  private activeMenuEl: HTMLElement | null = null;
+  private activeSubmenuEl: HTMLElement | null = null;
+  private menuCloseHandler: ((e: MouseEvent) => void) | null = null;
+  private menuKeyHandler: ((e: KeyboardEvent) => void) | null = null;
 
   constructor(
     mountId: string,
@@ -82,7 +88,30 @@ export class GitPanel {
     }
   }
 
+  private updateActivityBadge(totalChanges: number): void {
+    const badge = document.getElementById('git-activity-badge');
+    const btn = document.querySelector<HTMLButtonElement>('.activity-item[data-panel="git"]');
+    if (badge) {
+      if (totalChanges > 0) {
+        badge.textContent = totalChanges > 999 ? '999+' : String(totalChanges);
+        badge.classList.remove('hidden');
+      } else {
+        badge.textContent = '';
+        badge.classList.add('hidden');
+      }
+    }
+    if (btn) {
+      const label = totalChanges > 0
+        ? `Source Control - ${totalChanges} pending ${totalChanges === 1 ? 'change' : 'changes'}`
+        : 'Source Control';
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
+    }
+  }
+
   private renderEmpty(): void {
+    this.closeMoreMenu();
+    this.updateActivityBadge(0);
     this.mountEl.innerHTML = `
       <div class="git-panel git-panel-empty">
         <div class="git-empty-icon">
@@ -111,7 +140,9 @@ export class GitPanel {
   }
 
   private render(): void {
+    this.closeMoreMenu();
     if (!this.status || !this.status.isRepo) {
+      this.updateActivityBadge(0);
       this.mountEl.innerHTML = `
         <div class="git-panel git-panel-not-repo">
           <div class="git-empty-icon">
@@ -136,9 +167,10 @@ export class GitPanel {
     }
 
     const branch = this.status.branch ?? 'main';
-    const staged = this.status.stagedFiles ?? [];
-    const unstaged = this.status.unstagedFiles ?? [];
+    const staged = this.sortFiles(this.status.stagedFiles ?? []);
+    const unstaged = this.sortFiles(this.status.unstagedFiles ?? []);
     const totalChanges = staged.length + unstaged.length;
+    this.updateActivityBadge(totalChanges);
 
     const ahead = this.status.ahead ?? 0;
     const behind = this.status.behind ?? 0;
@@ -160,17 +192,6 @@ export class GitPanel {
               <button type="button" class="icon-btn" id="btn-git-more" title="More Actions...">
                 <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M3 9.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>
               </button>
-              <div id="git-more-menu" class="git-more-menu hidden">
-                <button type="button" class="git-menu-item" data-action="stage-all">Stage All Changes</button>
-                <button type="button" class="git-menu-item" data-action="unstage-all">Unstage All Changes</button>
-                <button type="button" class="git-menu-item" data-action="discard-all">Discard All Changes</button>
-                <hr class="git-menu-divider" />
-                <button type="button" class="git-menu-item" data-action="pull">Pull (Origin)</button>
-                <button type="button" class="git-menu-item" data-action="push">Push (Origin)</button>
-                <button type="button" class="git-menu-item" data-action="fetch">Fetch All</button>
-                <hr class="git-menu-divider" />
-                <button type="button" class="git-menu-item" data-action="terminal-status">Open 'git status' in Terminal</button>
-              </div>
             </div>
           </div>
         </div>
@@ -237,7 +258,7 @@ export class GitPanel {
                 </div>
               </div>
               <ul class="git-file-list">
-                ${staged.map((f) => this.renderFileRow(f, true)).join('')}
+                ${this.renderFileList(staged, true)}
               </ul>
             </div>
           `
@@ -262,7 +283,7 @@ export class GitPanel {
             ${
               unstaged.length === 0
                 ? '<div class="git-section-empty-msg">No unstaged changes</div>'
-                : `<ul class="git-file-list">${unstaged.map((f) => this.renderFileRow(f, false)).join('')}</ul>`
+                : `<ul class="git-file-list">${this.renderFileList(unstaged, false)}</ul>`
             }
           </div>
 
@@ -291,17 +312,69 @@ export class GitPanel {
     this.bindActions();
   }
 
-  private renderFileRow(file: GitChangedFile, isStaged: boolean): string {
+  private sortFiles(files: GitChangedFile[]): GitChangedFile[] {
+    const copy = [...files];
+    if (this.sortMode === 'name') {
+      copy.sort((a, b) => {
+        const aName = a.path.slice(a.path.lastIndexOf('/') + 1);
+        const bName = b.path.slice(b.path.lastIndexOf('/') + 1);
+        return aName.localeCompare(bName);
+      });
+    } else if (this.sortMode === 'status') {
+      copy.sort((a, b) => (a.status ?? '').localeCompare(b.status ?? '') || a.path.localeCompare(b.path));
+    } else {
+      copy.sort((a, b) => a.path.localeCompare(b.path));
+    }
+    return copy;
+  }
+
+  private renderFileList(files: GitChangedFile[], isStaged: boolean): string {
+    if (this.viewMode === 'list') {
+      return files.map((f) => this.renderFileRow(f, isStaged, 0)).join('');
+    }
+    // Group by parent directory for tree view
+    const groups = new Map<string, GitChangedFile[]>();
+    for (const file of files) {
+      const idx = file.path.lastIndexOf('/');
+      const dir = idx >= 0 ? file.path.slice(0, idx) : '';
+      const list = groups.get(dir) ?? [];
+      list.push(file);
+      groups.set(dir, list);
+    }
+    const sortedDirs = [...groups.keys()].sort((a, b) => {
+      if (!a && b) return -1;
+      if (a && !b) return 1;
+      return a.localeCompare(b);
+    });
+    const parts: string[] = [];
+    for (const dir of sortedDirs) {
+      const list = groups.get(dir)!;
+      if (dir) {
+        parts.push(`<li class="git-tree-folder-row" title="${escapeHtml(dir)}"><span class="git-tree-folder-chevron">⌵</span><span class="git-tree-folder-name">${escapeHtml(dir)}</span></li>`);
+        for (const file of list) {
+          parts.push(this.renderFileRow(file, isStaged, 1));
+        }
+      } else {
+        for (const file of list) {
+          parts.push(this.renderFileRow(file, isStaged, 0));
+        }
+      }
+    }
+    return parts.join('');
+  }
+
+  private renderFileRow(file: GitChangedFile, isStaged: boolean, depth = 0): string {
     const splitIndex = file.path.lastIndexOf('/');
     const basename = splitIndex >= 0 ? file.path.slice(splitIndex + 1) : file.path;
-    const dirname = splitIndex >= 0 ? file.path.slice(0, splitIndex) : '';
+    const dirname = this.viewMode === 'list' && splitIndex >= 0 ? file.path.slice(0, splitIndex) : '';
 
     const statusLetter = this.getStatusLetter(file, isStaged);
     const statusTone = file.status ?? 'modified';
     const iconHtml = renderFileIconHtml(basename, false);
+    const indentStyle = depth > 0 ? ` style="padding-left:${12 + depth * 14}px"` : '';
 
     return `
-      <li class="git-file-item git-status-${statusTone}" data-filepath="${escapeHtml(file.path)}" data-staged="${isStaged}">
+      <li class="git-file-item git-status-${statusTone}" data-filepath="${escapeHtml(file.path)}" data-staged="${isStaged}"${indentStyle}>
         <span class="git-file-icon">${iconHtml}</span>
         <div class="git-file-name-wrap">
           <span class="git-file-basename" title="${escapeHtml(file.path)}">${escapeHtml(basename)}</span>
@@ -377,15 +450,17 @@ export class GitPanel {
     // Refresh button
     this.mountEl.querySelector('#btn-git-refresh')?.addEventListener('click', () => void this.refresh());
 
-    // More actions button and menu
-    const moreBtn = this.mountEl.querySelector('#btn-git-more');
-    const moreMenu = this.mountEl.querySelector('#git-more-menu');
-    if (moreBtn && moreMenu) {
+    // More actions button and floating VS Code-style menu with submenus
+    const moreBtn = this.mountEl.querySelector<HTMLButtonElement>('#btn-git-more');
+    if (moreBtn) {
       moreBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        moreMenu.classList.toggle('hidden');
+        if (this.activeMenuEl) {
+          this.closeMoreMenu();
+        } else {
+          this.openMoreMenu(moreBtn);
+        }
       });
-      window.addEventListener('click', () => moreMenu.classList.add('hidden'), { once: true });
     }
 
     // Commit button & dropdown
@@ -480,10 +555,287 @@ export class GitPanel {
     await this.refresh();
   }
 
+  private closeMoreMenu(): void {
+    this.activeSubmenuEl?.remove();
+    this.activeSubmenuEl = null;
+    this.activeMenuEl?.remove();
+    this.activeMenuEl = null;
+    if (this.menuCloseHandler) {
+      document.removeEventListener('mousedown', this.menuCloseHandler, true);
+      this.menuCloseHandler = null;
+    }
+    if (this.menuKeyHandler) {
+      document.removeEventListener('keydown', this.menuKeyHandler, true);
+      this.menuKeyHandler = null;
+    }
+  }
+
+  private getMoreMenuItems(): Array<
+    | { type: 'separator' }
+    | { label: string; action?: string; checked?: boolean; submenu?: Array<{ type: 'separator' } | { label: string; action: string; checked?: boolean }> }
+  > {
+    return [
+      {
+        label: this.viewMode === 'tree' ? 'View as List' : 'View as Tree',
+        action: 'toggle-view-mode',
+      },
+      {
+        label: 'View & Sort',
+        submenu: [
+          { label: 'Sort by Name', action: 'sort-name', checked: this.sortMode === 'name' },
+          { label: 'Sort by Path', action: 'sort-path', checked: this.sortMode === 'path' },
+          { label: 'Sort by Status', action: 'sort-status', checked: this.sortMode === 'status' },
+          { type: 'separator' },
+          { label: 'View as Tree', action: 'view-tree', checked: this.viewMode === 'tree' },
+          { label: 'View as List', action: 'view-list', checked: this.viewMode === 'list' },
+        ],
+      },
+      { type: 'separator' },
+      { label: 'Pull', action: 'pull' },
+      { label: 'Push', action: 'push' },
+      { label: 'Clone', action: 'clone' },
+      { label: 'Checkout to...', action: 'checkout' },
+      { label: 'Fetch', action: 'fetch' },
+      { type: 'separator' },
+      {
+        label: 'Commit',
+        submenu: [
+          { label: 'Commit', action: 'commit' },
+          { label: 'Commit Staged', action: 'commit-staged' },
+          { label: 'Commit (Amend)', action: 'commit-amend' },
+          { label: 'Commit & Push', action: 'commit-push' },
+          { type: 'separator' },
+          { label: 'Undo Last Commit', action: 'undo-last-commit' },
+        ],
+      },
+      {
+        label: 'Changes',
+        submenu: [
+          { label: 'Stage All Changes', action: 'stage-all' },
+          { label: 'Unstage All Changes', action: 'unstage-all' },
+          { label: 'Discard All Changes', action: 'discard-all' },
+          { type: 'separator' },
+          { label: 'Clean Untracked Files', action: 'clean-untracked' },
+        ],
+      },
+      {
+        label: 'Pull, Push',
+        submenu: [
+          { label: 'Pull', action: 'pull' },
+          { label: 'Pull (Rebase)', action: 'pull-rebase' },
+          { type: 'separator' },
+          { label: 'Push', action: 'push' },
+          { label: 'Push (Force with Lease)', action: 'push-force-lease' },
+          { type: 'separator' },
+          { label: 'Fetch', action: 'fetch' },
+          { label: 'Fetch All', action: 'fetch-all' },
+          { label: 'Sync (Pull & Push)', action: 'sync' },
+        ],
+      },
+      {
+        label: 'Branch',
+        submenu: [
+          { label: 'Create Branch...', action: 'branch-create' },
+          { label: 'Checkout to...', action: 'checkout' },
+          { type: 'separator' },
+          { label: 'Merge Branch...', action: 'branch-merge' },
+          { label: 'Rebase Branch...', action: 'branch-rebase' },
+          { label: 'Rename Branch...', action: 'branch-rename' },
+          { label: 'Delete Branch...', action: 'branch-delete' },
+        ],
+      },
+      {
+        label: 'Remote',
+        submenu: [
+          { label: 'Add Remote...', action: 'remote-add' },
+          { label: 'Remove Remote...', action: 'remote-remove' },
+          { type: 'separator' },
+          { label: 'Show Remotes', action: 'remote-list' },
+        ],
+      },
+      {
+        label: 'Stash',
+        submenu: [
+          { label: 'Stash', action: 'stash-push' },
+          { label: 'Stash (Include Untracked)', action: 'stash-untracked' },
+          { type: 'separator' },
+          { label: 'Pop Latest Stash', action: 'stash-pop' },
+          { label: 'Apply Latest Stash', action: 'stash-apply' },
+          { label: 'Drop Latest Stash', action: 'stash-drop' },
+          { type: 'separator' },
+          { label: 'List Stashes', action: 'stash-list' },
+        ],
+      },
+      {
+        label: 'Tags',
+        submenu: [
+          { label: 'Create Tag...', action: 'tag-create' },
+          { label: 'Delete Tag...', action: 'tag-delete' },
+          { type: 'separator' },
+          { label: 'Push Tags', action: 'tag-push' },
+          { label: 'List Tags', action: 'tag-list' },
+        ],
+      },
+      { type: 'separator' },
+      { label: 'Show Git Output', action: 'terminal-status' },
+      { label: 'Refresh', action: 'refresh' },
+    ];
+  }
+
+  private openMoreMenu(anchor: HTMLButtonElement): void {
+    this.closeMoreMenu();
+    const menu = document.createElement('div');
+    menu.className = 'git-more-menu git-more-menu-floating';
+
+    const items = this.getMoreMenuItems();
+    for (const item of items) {
+      if ('type' in item) {
+        const hr = document.createElement('hr');
+        hr.className = 'git-menu-divider';
+        menu.appendChild(hr);
+        continue;
+      }
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'git-menu-item' + (item.submenu ? ' has-submenu' : '');
+      const checkSpan = item.checked ? '<span class="git-menu-check">✓</span>' : '<span class="git-menu-check"></span>';
+      const arrowSpan = item.submenu ? '<span class="git-menu-arrow">›</span>' : '';
+      btn.innerHTML = `${checkSpan}<span class="git-menu-label">${escapeHtml(item.label)}</span>${arrowSpan}`;
+
+      if (item.submenu) {
+        const submenuItems = item.submenu;
+        btn.addEventListener('mouseenter', () => {
+          this.openSubmenu(btn, submenuItems);
+        });
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.openSubmenu(btn, submenuItems);
+        });
+      } else if (item.action) {
+        const action = item.action;
+        btn.addEventListener('mouseenter', () => {
+          this.activeSubmenuEl?.remove();
+          this.activeSubmenuEl = null;
+        });
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.closeMoreMenu();
+          void this.handleGeneralAction(action);
+        });
+      }
+      menu.appendChild(btn);
+    }
+
+    document.body.appendChild(menu);
+    this.activeMenuEl = menu;
+
+    // Position near the anchor button, clamping to viewport
+    const rect = anchor.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    let left = rect.right - menuRect.width;
+    if (left < 8) left = rect.left;
+    if (left + menuRect.width > window.innerWidth - 8) {
+      left = Math.max(8, window.innerWidth - menuRect.width - 8);
+    }
+    let top = rect.bottom + 4;
+    if (top + menuRect.height > window.innerHeight - 8) {
+      top = Math.max(8, window.innerHeight - menuRect.height - 8);
+    }
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+
+    this.menuCloseHandler = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        this.activeMenuEl?.contains(target) ||
+        this.activeSubmenuEl?.contains(target) ||
+        anchor.contains(target)
+      ) {
+        return;
+      }
+      this.closeMoreMenu();
+    };
+    this.menuKeyHandler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') this.closeMoreMenu();
+    };
+    document.addEventListener('mousedown', this.menuCloseHandler, true);
+    document.addEventListener('keydown', this.menuKeyHandler, true);
+  }
+
+  private openSubmenu(
+    parentBtn: HTMLElement,
+    items: Array<{ type: 'separator' } | { label: string; action: string; checked?: boolean }>,
+  ): void {
+    this.activeSubmenuEl?.remove();
+    const sub = document.createElement('div');
+    sub.className = 'git-more-menu git-more-menu-floating git-submenu';
+
+    for (const item of items) {
+      if ('type' in item) {
+        const hr = document.createElement('hr');
+        hr.className = 'git-menu-divider';
+        sub.appendChild(hr);
+        continue;
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'git-menu-item';
+      const checkSpan = item.checked ? '<span class="git-menu-check">✓</span>' : '<span class="git-menu-check"></span>';
+      btn.innerHTML = `${checkSpan}<span class="git-menu-label">${escapeHtml(item.label)}</span>`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.closeMoreMenu();
+        void this.handleGeneralAction(item.action);
+      });
+      sub.appendChild(btn);
+    }
+
+    document.body.appendChild(sub);
+    this.activeSubmenuEl = sub;
+
+    const pRect = parentBtn.getBoundingClientRect();
+    const sRect = sub.getBoundingClientRect();
+    let left = pRect.right + 2;
+    if (left + sRect.width > window.innerWidth - 8) {
+      left = Math.max(8, pRect.left - sRect.width - 2);
+    }
+    let top = pRect.top - 4;
+    if (top + sRect.height > window.innerHeight - 8) {
+      top = Math.max(8, window.innerHeight - sRect.height - 8);
+    }
+    sub.style.left = `${left}px`;
+    sub.style.top = `${top}px`;
+  }
+
   private async handleGeneralAction(action: string): Promise<void> {
     if (!this.workspacePath) return;
 
     switch (action) {
+      case 'toggle-view-mode':
+        this.viewMode = this.viewMode === 'tree' ? 'list' : 'tree';
+        this.render();
+        break;
+      case 'view-tree':
+        this.viewMode = 'tree';
+        this.render();
+        break;
+      case 'view-list':
+        this.viewMode = 'list';
+        this.render();
+        break;
+      case 'sort-name':
+        this.sortMode = 'name';
+        this.render();
+        break;
+      case 'sort-path':
+        this.sortMode = 'path';
+        this.render();
+        break;
+      case 'sort-status':
+        this.sortMode = 'status';
+        this.render();
+        break;
       case 'stage-all':
         await window.electronAPI.gitStage(this.workspacePath);
         await this.refresh();
@@ -499,17 +851,193 @@ export class GitPanel {
         await this.refresh();
         break;
       }
+      case 'clean-untracked': {
+        const confirmed = confirm('Remove all untracked files from the workspace? This cannot be undone.');
+        if (!confirmed) return;
+        await window.electronAPI.gitExec(this.workspacePath, ['clean', '-fd']);
+        await this.refresh();
+        break;
+      }
+      case 'commit':
+        await this.performCommit(false, false);
+        break;
+      case 'commit-staged': {
+        const textarea = this.mountEl.querySelector<HTMLTextAreaElement>('#git-commit-msg');
+        const msg = (textarea?.value || this.commitMessage).trim();
+        if (!msg) {
+          textarea?.focus();
+          return;
+        }
+        if ((this.status?.stagedFiles?.length ?? 0) === 0) {
+          alert('No staged changes to commit.');
+          return;
+        }
+        const res = await window.electronAPI.gitCommit(this.workspacePath, msg);
+        if (res.code === 0) {
+          this.commitMessage = '';
+          if (textarea) textarea.value = '';
+        }
+        await this.refresh();
+        break;
+      }
+      case 'commit-amend':
+        await this.performCommit(false, true);
+        break;
+      case 'commit-push':
+        await this.performCommit(true, false);
+        break;
+      case 'undo-last-commit': {
+        const confirmed = confirm('Undo the last commit (keep changes staged)?');
+        if (!confirmed) return;
+        await window.electronAPI.gitExec(this.workspacePath, ['reset', '--soft', 'HEAD~1']);
+        await this.refresh();
+        break;
+      }
       case 'pull':
         this.onRunGitInTerminal('git pull');
+        break;
+      case 'pull-rebase':
+        this.onRunGitInTerminal('git pull --rebase');
         break;
       case 'push':
         this.onRunGitInTerminal('git push');
         break;
+      case 'push-force-lease':
+        this.onRunGitInTerminal('git push --force-with-lease');
+        break;
       case 'fetch':
+        this.onRunGitInTerminal('git fetch');
+        break;
+      case 'fetch-all':
         this.onRunGitInTerminal('git fetch --all --prune');
         break;
+      case 'sync':
+        this.onRunGitInTerminal('git pull && git push');
+        break;
+      case 'clone': {
+        const url = prompt('Repository URL to clone:');
+        if (url?.trim()) {
+          this.onRunGitInTerminal(`git clone "${url.trim()}"`);
+        }
+        break;
+      }
+      case 'checkout': {
+        const ref = prompt('Checkout branch, tag, or commit:', this.status?.branch ?? 'main');
+        if (ref?.trim()) {
+          await window.electronAPI.gitExec(this.workspacePath, ['checkout', ref.trim()]);
+          await this.refresh();
+        }
+        break;
+      }
+      case 'branch-create': {
+        const name = prompt('New branch name:');
+        if (name?.trim()) {
+          await window.electronAPI.gitExec(this.workspacePath, ['checkout', '-b', name.trim()]);
+          await this.refresh();
+        }
+        break;
+      }
+      case 'branch-merge': {
+        const name = prompt('Branch name to merge into current branch:');
+        if (name?.trim()) {
+          this.onRunGitInTerminal(`git merge "${name.trim()}"`);
+        }
+        break;
+      }
+      case 'branch-rebase': {
+        const name = prompt('Branch name to rebase current branch onto:');
+        if (name?.trim()) {
+          this.onRunGitInTerminal(`git rebase "${name.trim()}"`);
+        }
+        break;
+      }
+      case 'branch-rename': {
+        const name = prompt('New name for current branch:', this.status?.branch ?? '');
+        if (name?.trim()) {
+          await window.electronAPI.gitExec(this.workspacePath, ['branch', '-m', name.trim()]);
+          await this.refresh();
+        }
+        break;
+      }
+      case 'branch-delete': {
+        const name = prompt('Branch name to delete:');
+        if (name?.trim()) {
+          await window.electronAPI.gitExec(this.workspacePath, ['branch', '-d', name.trim()]);
+          await this.refresh();
+        }
+        break;
+      }
+      case 'remote-add': {
+        const name = prompt('Remote name:', 'origin');
+        if (!name?.trim()) break;
+        const url = prompt(`URL for remote '${name.trim()}':`);
+        if (url?.trim()) {
+          await window.electronAPI.gitExec(this.workspacePath, ['remote', 'add', name.trim(), url.trim()]);
+          await this.refresh();
+        }
+        break;
+      }
+      case 'remote-remove': {
+        const name = prompt('Remote name to remove:', 'origin');
+        if (name?.trim()) {
+          await window.electronAPI.gitExec(this.workspacePath, ['remote', 'remove', name.trim()]);
+          await this.refresh();
+        }
+        break;
+      }
+      case 'remote-list':
+        this.onRunGitInTerminal('git remote -v');
+        break;
+      case 'stash-push':
+        await window.electronAPI.gitExec(this.workspacePath, ['stash', 'push']);
+        await this.refresh();
+        break;
+      case 'stash-untracked':
+        await window.electronAPI.gitExec(this.workspacePath, ['stash', 'push', '-u']);
+        await this.refresh();
+        break;
+      case 'stash-pop':
+        await window.electronAPI.gitExec(this.workspacePath, ['stash', 'pop']);
+        await this.refresh();
+        break;
+      case 'stash-apply':
+        await window.electronAPI.gitExec(this.workspacePath, ['stash', 'apply']);
+        await this.refresh();
+        break;
+      case 'stash-drop': {
+        const confirmed = confirm('Drop the latest stash entry?');
+        if (!confirmed) return;
+        await window.electronAPI.gitExec(this.workspacePath, ['stash', 'drop']);
+        await this.refresh();
+        break;
+      }
+      case 'stash-list':
+        this.onRunGitInTerminal('git stash list');
+        break;
+      case 'tag-create': {
+        const name = prompt('New tag name:');
+        if (name?.trim()) {
+          await window.electronAPI.gitExec(this.workspacePath, ['tag', name.trim()]);
+          await this.refresh();
+        }
+        break;
+      }
+      case 'tag-delete': {
+        const name = prompt('Tag name to delete:');
+        if (name?.trim()) {
+          await window.electronAPI.gitExec(this.workspacePath, ['tag', '-d', name.trim()]);
+          await this.refresh();
+        }
+        break;
+      }
+      case 'tag-push':
+        this.onRunGitInTerminal('git push --tags');
+        break;
+      case 'tag-list':
+        this.onRunGitInTerminal('git tag --list');
+        break;
       case 'terminal-status':
-        this.onRunGitInTerminal('git status');
+        this.onRunGitInTerminal('git status -sb');
         break;
       case 'refresh-graph':
       case 'refresh':

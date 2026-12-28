@@ -13,6 +13,7 @@ import type {
   CodeValidationResult,
   ElectronAPI,
   FileStatResult,
+  MarketplaceExtensionDetails,
   MarketplaceExtensionResult,
   MediaKind,
   OpenPathsPayload,
@@ -22,7 +23,7 @@ import { DEFAULT_SETTINGS } from '../shared/types';
 import { EditorManager } from './modules/editor/EditorManager';
 import { EditorIdleEasterEgg } from './modules/editor/EditorIdleEasterEgg';
 import { BinaryFileView } from './modules/editor/BinaryFileView';
-import { MarkdownPreview } from './modules/editor/MarkdownPreview';
+import { MarkdownPreview, renderMarkdown } from './modules/editor/MarkdownPreview';
 import { EditorBanner } from './modules/editor/EditorBanner';
 import { UntitledEditorHint } from './modules/editor/UntitledEditorHint';
 import { hasManyInvisibleCharacters } from './utils/textAnalysis';
@@ -39,8 +40,14 @@ import { ContextMenu, type MenuItem } from './modules/contextmenu/ContextMenu';
 import { RenameService } from './modules/Rename/Rename';
 import { PluginHost } from './modules/plugin/PluginHost';
 import { VsixExtensionStore } from './modules/plugin/VsixExtensionStore';
+import {
+  isWebExtensionPath,
+  pickWebExtensionFile,
+  readWebExtensionPackage,
+} from './modules/plugin/webExtensionStorage';
+import { mountExtHostWebview } from './modules/plugin/ExtHostWebviewBridge';
 import { ExtensionMarketplaceView } from './modules/plugin/ExtensionMarketplaceView';
-import { setActiveIconTheme } from './utils/fileIcons';
+import { renderFileIconTabHtml, setActiveIconTheme } from './utils/fileIcons';
 import { KeyboardShortcuts } from './modules/keyboard/KeyboardShortcuts';
 import type { ShortcutAction } from '../shared/shortcuts';
 import { getRunSpec, type RunSpec } from './utils/runCommand';
@@ -392,10 +399,16 @@ const browserElectronAPI: ElectronAPI = (() => {
             return async () => [];
           case 'searchMarketplaceExtensions':
             return async () => [];
+          case 'readFileBinary':
+            return async (filePath: string) => {
+              if (isWebExtensionPath(filePath)) {
+                return (await readWebExtensionPackage(filePath)) ?? new Uint8Array(0);
+              }
+              return undefined;
+            };
           case 'gitExec':
           case 'aiChat':
           case 'aiValidate':
-          case 'readFileBinary':
             return promiseUndefined;
           case 'gitStatus':
             return async () => ({ branch: null, isRepo: false });
@@ -480,7 +493,16 @@ class NexusApp {
   private openCommandPalette: () => void = () => {};
   private dismissedUntitledHints = new Set<string>();
   private untitledHint!: UntitledEditorHint;
-  private extensionDetails = new Map<string, { extension: MarketplaceExtensionResult; installed: boolean }>();
+  private extensionDetails = new Map<
+    string,
+    {
+      extension: MarketplaceExtensionResult;
+      installed: boolean;
+      activeTab?: 'details' | 'features' | 'changelog';
+      docs?: MarketplaceExtensionDetails;
+      loadingDocs?: boolean;
+    }
+  >();
 
   private editor!: EditorManager;
   private binaryView!: BinaryFileView;
@@ -754,7 +776,7 @@ class NexusApp {
       splash.setStatus('Loading file explorer…');
       this.explorer = new Explorer(
         'panel-explorer',
-        (path) => void this.openFile(path),
+        (path, preview) => void this.openFile(path, false, Boolean(preview)),
         this.contextMenu,
         () => void this.openFolder(),
         (line) => this.editor.revealLine(line),
@@ -767,9 +789,8 @@ class NexusApp {
       void this.explorer.setShowHidden(this.settings.showHiddenFiles ?? false);
 
       splash.setStatus('Loading extensions…');
-      void this.vsixStore.loadGlobalExtensions(this.pluginHost).then(() => {
-        this.refreshExtensionLists();
-      });
+      // Defer loading global VSIX extensions until after the first frame settles
+      // so unzipping/activating large packages doesn't freeze startup.
 
       splash.setStatus('Configuring plugin host…');
       this.pluginHost.configure({
@@ -801,6 +822,9 @@ class NexusApp {
         showMessage: (message, severity) => {
           const prefix = severity === 'error' ? 'Error' : severity === 'warning' ? 'Warning' : 'Info';
           document.getElementById('status-file')!.textContent = `${prefix}: ${message}`;
+          const level: 'info' | 'warn' | 'error' =
+            severity === 'error' ? 'error' : severity === 'warning' ? 'warn' : 'info';
+          this.pushNotification(message, level);
         },
         setStatus: (message) => {
           document.getElementById('status-file')!.textContent = message;
@@ -855,18 +879,11 @@ class NexusApp {
           void this.terminal.show();
           void this.terminal.sendCommand(command, true);
         },
-        async (filePath) => {
-          try {
-            const content = await window.electronAPI.readFile(filePath);
-            await this.editor.openFile(filePath, content);
-          } catch { /* ignore */ }
+        (filePath) => {
+          void this.openFile(filePath);
         },
-        async (filePath, _staged) => {
-          // Diff is rendered in the GitPanel's inline diff viewer; just open the file
-          try {
-            const content = await window.electronAPI.readFile(filePath);
-            await this.editor.openFile(filePath, content);
-          } catch { /* ignore */ }
+        (filePath, _staged) => {
+          void this.openFile(filePath);
         },
       );
 
@@ -937,6 +954,8 @@ class NexusApp {
         this.onTabClose(path);
       });
 
+      // Binding Manage (gear) button at bottom of Activity Bar
+      this.bindManageAndNotifications();
       splash.setStatus('Binding UI components…');
       this.startFileChangeWatcher();
       this.bindCrashMoments();
@@ -950,7 +969,6 @@ class NexusApp {
       this.bindTerminalPanelTabs();
 
       splash.setStatus('Checking for updates…');
-      this.updates.init();
       void this.showSidebarPanel('explorer');
       this.updateViewState();
 
@@ -969,7 +987,148 @@ class NexusApp {
     } finally {
       splash.hide();
     }
-    void this.openReleaseNotesAfterUpdate();
+    // Load heavy background work only after the initial UI is painted and smooth.
+    const scheduleAfterPaint = (fn: () => void, delayMs = 250) => {
+      window.setTimeout(() => {
+        if (typeof requestIdleCallback === 'function') {
+          requestIdleCallback(fn, { timeout: 1500 });
+        } else {
+          fn();
+        }
+      }, delayMs);
+    };
+    scheduleAfterPaint(() => {
+      void this.vsixStore.loadGlobalExtensions(this.pluginHost).then(() => {
+        this.refreshExtensionLists();
+      });
+    }, 300);
+    scheduleAfterPaint(() => {
+      this.updates.init();
+      void this.openReleaseNotesAfterUpdate();
+    }, 1500);
+  }
+
+  private notifications: Array<{ id: number; level: 'info' | 'warn' | 'error'; message: string; time: string }> = [];
+  private notificationSeq = 1;
+
+  private pushNotification(message: string, level: 'info' | 'warn' | 'error' = 'info'): void {
+    const clean = message.trim();
+    if (!clean) return;
+    const now = new Date();
+    const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    this.notifications.unshift({ id: this.notificationSeq++, level, message: clean, time });
+    if (this.notifications.length > 50) this.notifications.length = 50;
+    this.renderNotifications();
+  }
+
+  private renderNotifications(): void {
+    const badge = document.getElementById('status-notifications-badge');
+    const btn = document.getElementById('status-notifications');
+    const title = document.getElementById('notifications-title');
+    const list = document.getElementById('notifications-list');
+    const count = this.notifications.length;
+
+    if (badge) {
+      if (count > 0) {
+        badge.textContent = count > 99 ? '99+' : String(count);
+        badge.classList.remove('hidden');
+      } else {
+        badge.textContent = '';
+        badge.classList.add('hidden');
+      }
+    }
+    if (btn) {
+      btn.title = count > 0 ? `${count} ${count === 1 ? 'Notification' : 'Notifications'}` : 'No Notifications';
+    }
+    if (title) {
+      title.textContent = count > 0 ? `NOTIFICATIONS (${count})` : 'NO NEW NOTIFICATIONS';
+    }
+    if (!list) return;
+
+    if (count === 0) {
+      list.innerHTML = `<div class="notifications-empty">No new notifications.</div>`;
+      return;
+    }
+
+    list.innerHTML = '';
+    for (const item of this.notifications) {
+      const row = document.createElement('div');
+      row.className = `notification-item ${item.level}`;
+      const dot = document.createElement('span');
+      dot.className = 'notification-dot';
+      const body = document.createElement('div');
+      body.className = 'notification-body';
+      const text = document.createElement('div');
+      text.textContent = item.message;
+      const meta = document.createElement('div');
+      meta.className = 'notification-time';
+      meta.textContent = item.time;
+      body.appendChild(text);
+      body.appendChild(meta);
+      row.appendChild(dot);
+      row.appendChild(body);
+      list.appendChild(row);
+    }
+  }
+
+  private bindManageAndNotifications(): void {
+    const manageBtn = document.getElementById('btn-activity-manage');
+    manageBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const rect = manageBtn.getBoundingClientRect();
+      const items: MenuItem[] = [
+        { label: 'Command Palette…', shortcut: 'Ctrl+Shift+P', action: () => this.openCommandPalette() },
+        { separator: true },
+        { label: 'Settings', shortcut: 'Ctrl+,', action: () => void this.openSettingsTab() },
+        { label: 'Extensions', shortcut: 'Ctrl+Shift+X', action: () => void this.showSidebarPanel('extensions') },
+        { label: 'Color Theme…', action: () => this.openColorThemePicker() },
+        { separator: true },
+        {
+          label: 'Check for Updates…',
+          action: () => {
+            this.pushNotification('Checking for updates…', 'info');
+            void window.electronAPI.checkForUpdates().then((res) => {
+              if (res?.available) {
+                this.pushNotification(`Update available: v${res.info?.latestVersion ?? ''}`, 'info');
+              } else if (res?.error) {
+                this.pushNotification(`Update check failed: ${res.error}`, 'error');
+              } else {
+                this.pushNotification('NexCode IDE is up to date.', 'info');
+              }
+            });
+          },
+        },
+      ];
+      this.contextMenu.show(rect.right + 4, Math.max(8, rect.bottom - 220), items);
+    });
+
+    const bellBtn = document.getElementById('status-notifications');
+    const panel = document.getElementById('notifications-panel');
+    const clearBtn = document.getElementById('notifications-clear');
+    const closeBtn = document.getElementById('notifications-close');
+
+    this.renderNotifications();
+
+    bellBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      panel?.classList.toggle('hidden');
+    });
+    clearBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.notifications = [];
+      this.renderNotifications();
+    });
+    closeBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      panel?.classList.add('hidden');
+    });
+    document.addEventListener('mousedown', (e) => {
+      if (!panel || panel.classList.contains('hidden')) return;
+      const target = e.target as Node;
+      if (panel.contains(target) || bellBtn?.contains(target)) return;
+      panel.classList.add('hidden');
+    });
   }
 
   private bindUI(): void {
@@ -997,7 +1156,7 @@ class NexusApp {
       this.mdPreview.toggle(content, filename, path);
       requestAnimationFrame(() => this.editor.layout());
     });
-    document.getElementById('btn-extensions')?.addEventListener('click', () => void this.showSidebarPanel('extensions'));
+    document.getElementById('titlebar-path')?.addEventListener('click', () => void this.openQuickAccess());
     document.getElementById('titlebar-btn-agent')?.addEventListener('click', () => window.electronAPI.openAgent());
 
     document.querySelectorAll('.activity-item').forEach((btn) => {
@@ -1191,14 +1350,20 @@ class NexusApp {
 
   private syncActivityPanel(panel: string): void {
     const known = new Set(['explorer', 'search', 'extensions', 'git', 'chat', 'debug', 'settings']);
-    if (!known.has(panel)) return;
+    if (!known.has(panel) && !panel.startsWith('ext:')) return;
     document.querySelectorAll('.activity-item').forEach((b) => {
       b.classList.toggle('active', (b as HTMLElement).dataset.panel === panel);
     });
   }
 
   private bindTitlebarMenus(): void {
-    document.querySelectorAll<HTMLElement>('[data-titlebar-menu]').forEach((btn) => {
+    const titlebar = document.getElementById('titlebar');
+    const menuNav = titlebar?.querySelector<HTMLElement>('.titlebar-menu');
+    const menuButtons = [...document.querySelectorAll<HTMLElement>('[data-titlebar-menu]')];
+    const moreBtn = document.getElementById('titlebar-menu-more') as HTMLButtonElement | null;
+    const overflowItems: HTMLElement[] = [];
+
+    menuButtons.forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         e.preventDefault();
@@ -1208,6 +1373,71 @@ class NexusApp {
         this.contextMenu.show(rect.left, rect.bottom + 2, this.buildTitlebarMenu(menu));
       });
     });
+
+    if (moreBtn) {
+      moreBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        if (!overflowItems.length) return;
+        const rect = moreBtn.getBoundingClientRect();
+        const items: MenuItem[] = overflowItems.map((btn) => {
+          const menuId = btn.dataset.titlebarMenu ?? '';
+          const label = btn.textContent?.trim() || menuId;
+          return {
+            label: `${label}  ›`,
+            action: () => {
+              this.contextMenu.show(rect.left, rect.bottom + 2, this.buildTitlebarMenu(menuId));
+            },
+          };
+        });
+        this.contextMenu.show(rect.left, rect.bottom + 2, items);
+      });
+    }
+
+    const updateOverflow = () => {
+      if (!titlebar || !menuNav || !moreBtn) return;
+      // Show all buttons temporarily so we can measure their true widths.
+      overflowItems.length = 0;
+      for (const btn of menuButtons) btn.classList.remove('overflow-hidden');
+      moreBtn.classList.add('hidden');
+
+      const dragEl = titlebar.querySelector<HTMLElement>('.titlebar-drag');
+      const navEl = titlebar.querySelector<HTMLElement>('.titlebar-nav');
+      const controlsEl = titlebar.querySelector<HTMLElement>('.titlebar-controls');
+
+      const reservedWidth =
+        (dragEl?.getBoundingClientRect().width ?? 0) +
+        (navEl?.getBoundingClientRect().width ?? 0) +
+        (controlsEl?.getBoundingClientRect().width ?? 0) +
+        380; // reserve comfortable space for the titlebar path/search pill like VS Code
+      const maxMenuWidth = Math.max(80, titlebar.clientWidth - reservedWidth);
+
+      if (menuNav.scrollWidth <= maxMenuWidth) return;
+
+      moreBtn.classList.remove('hidden');
+      const moreWidth = moreBtn.getBoundingClientRect().width || 30;
+      const limit = Math.max(moreWidth, maxMenuWidth - moreWidth - 4);
+
+      for (let i = menuButtons.length - 1; i >= 0; i -= 1) {
+        if (menuNav.scrollWidth <= maxMenuWidth) break;
+        const btn = menuButtons[i];
+        btn.classList.add('overflow-hidden');
+        overflowItems.unshift(btn);
+        if (menuNav.scrollWidth <= limit) break;
+      }
+
+      if (overflowItems.length === 0) {
+        moreBtn.classList.add('hidden');
+      }
+    };
+
+    updateOverflow();
+    if (titlebar && typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => requestAnimationFrame(updateOverflow));
+      ro.observe(titlebar);
+    } else {
+      window.addEventListener('resize', updateOverflow);
+    }
   }
 
   private buildTitlebarMenu(menu: string): MenuItem[] {
@@ -1330,6 +1560,12 @@ class NexusApp {
   private async showSidebarPanel(panel: string): Promise<void> {
     const shell = document.querySelector('.app-shell');
 
+    // Settings opens as a full-page tab in the editor area — keep the current sidebar intact.
+    if (panel === 'settings') {
+      void this.openSettingsTab();
+      return;
+    }
+
     // Chat AI lives in the Secondary Side Bar — toggle it independently.
     if (panel === 'chat') {
       const isOpen = shell?.classList.toggle('sidebar-secondary-open') ?? false;
@@ -1346,9 +1582,12 @@ class NexusApp {
     this.syncSidebarResizer();
 
     const title = document.getElementById('sidebar-title')!;
+    const isExtPanel = panel.startsWith('ext:');
     (['explorer', 'search', 'extensions', 'git', 'debug', 'settings'] as const).forEach((id) => {
       document.getElementById(`panel-${id}`)?.classList.toggle('hidden', id !== panel);
     });
+    const extViewPanel = document.getElementById('panel-ext-view');
+    extViewPanel?.classList.toggle('hidden', !isExtPanel);
 
     // Switching sidebar panels can cause browser to reset SVG gradient rendering
     // context, blanking any inline SVG icons in the tab bar. Double RAF ensures
@@ -1356,7 +1595,35 @@ class NexusApp {
     requestAnimationFrame(() => requestAnimationFrame(() => this.tabs.refreshIcons()));
 
     const openFolderBtn = document.getElementById('btn-open-folder');
-    openFolderBtn?.classList.toggle('hidden', panel === 'git' || panel === 'debug' || panel === 'extensions');
+    openFolderBtn?.classList.toggle('hidden', panel === 'git' || panel === 'debug' || panel === 'extensions' || isExtPanel);
+
+    if (isExtPanel && extViewPanel) {
+      this.explorer.hide();
+      const containerId = panel.slice('ext:'.length);
+      const item = this.vsixStore.getActivityBarItems().find((entry) => entry.id === containerId);
+      if (!item) {
+        title.textContent = 'EXTENSION';
+        extViewPanel.innerHTML = `<div class="ext-view-empty">Extension view container not found.</div>`;
+        return;
+      }
+      title.textContent = item.title.toUpperCase();
+      extViewPanel.innerHTML = '';
+      const wrap = document.createElement('div');
+      wrap.className = 'ext-view-panel';
+      extViewPanel.appendChild(wrap);
+      const firstView = item.views[0];
+      if (!firstView) {
+        wrap.innerHTML = `<div class="ext-view-empty"><strong>${item.title}</strong> is installed, but does not declare any sidebar views.</div>`;
+        return;
+      }
+      try {
+        await mountExtHostWebview(firstView.id, wrap);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        wrap.innerHTML = `<div class="ext-view-empty"><strong>${item.title}</strong><br/><br/>Could not render view <code>${firstView.id}</code> in NexCode yet.<br/><span style="opacity:0.75">${msg}</span></div>`;
+      }
+      return;
+    }
 
     if (panel === 'explorer') {
       title.textContent = 'EXPLORER';
@@ -1379,6 +1646,7 @@ class NexusApp {
       title.textContent = 'SOURCE CONTROL';
       this.explorer.hide();
       this.gitPanel.setWorkspace(this.workspacePath);
+      this.editor.setWorkspacePath(this.workspacePath);
       void this.gitPanel.refresh().then((s) => this.statusBar.setBranch(s?.branch ?? null, s?.isRepo));
     } else if (panel === 'debug') {
       title.textContent = 'RUN AND DEBUG';
@@ -1817,77 +2085,114 @@ class NexusApp {
       debug: 'debug-console',
     };
 
+    const activateView = (view: string) => {
+      tabButtons.forEach((b) => {
+        const isActive = b.dataset.terminalView === view;
+        b.classList.toggle('active', isActive);
+        b.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      });
+      Object.entries(views).forEach(([key, id]) => {
+        const el = document.getElementById(id);
+        el?.classList.toggle('hidden', key !== view);
+      });
+      if (view === 'problems') {
+        this.refreshProblemsPanel();
+      }
+    };
+
     tabButtons.forEach((btn) => {
       btn.addEventListener('click', () => {
-        // Update active tab style
-        tabButtons.forEach((b) => {
-          b.classList.toggle('active', b === btn);
-          b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
-        });
-
-        const view = btn.dataset.terminalView!;
-
-        // Show/hide view content
-        Object.entries(views).forEach(([key, id]) => {
-          const el = document.getElementById(id);
-          el?.classList.toggle('hidden', key !== view);
-        });
-
-        if (view === 'problems') {
-          this.refreshProblemsPanel();
-        }
+        activateView(btn.dataset.terminalView!);
       });
     });
+
+    // Status bar error/warning counter opens the PROBLEMS panel directly.
+    document.getElementById('status-problems')?.addEventListener('click', () => {
+      void this.terminal.show();
+      activateView('problems');
+    });
+
+    // Keep diagnostics live as the user edits files.
+    this.editor.onDidChangeMarkers(() => {
+      this.refreshProblemsPanel();
+    });
+    this.refreshProblemsPanel();
   }
 
-  /** Populate the PROBLEMS panel from Monaco's model markers. */
+  /** Populate the PROBLEMS panel and status bar counts from Monaco's live model markers. */
   private refreshProblemsPanel(): void {
     const container = document.getElementById('problems-container');
-    if (!container) return;
+    const allMarkers = this.editor.getAllMarkers();
 
-    // Import monaco lazily via dynamic reference on window global set by monaco-setup
-    const monaco = (window as any).monaco as typeof import('monaco-editor') | undefined;
-    if (!monaco) {
-      container.innerHTML = '<div class="problems-empty">Monaco not loaded.</div>';
-      return;
+    let errorCount = 0;
+    let warningCount = 0;
+    for (const m of allMarkers) {
+      if (m.severity === 8) errorCount += 1;
+      else if (m.severity === 4) warningCount += 1;
     }
 
-    const allMarkers = monaco.editor.getModelMarkers({});
-    if (allMarkers.length === 0) {
+    const total = allMarkers.length;
+    const tabBtn = document.getElementById('tab-problems');
+    if (tabBtn) {
+      tabBtn.textContent = total > 0 ? `PROBLEMS (${total})` : 'PROBLEMS';
+    }
+
+    const statusProblemsBtn = document.getElementById('status-problems');
+    const errSpan = document.getElementById('status-problems-errors');
+    const warnSpan = document.getElementById('status-problems-warnings');
+    if (errSpan) errSpan.textContent = `⊗ ${errorCount}`;
+    if (warnSpan) warnSpan.textContent = `△ ${warningCount}`;
+    if (statusProblemsBtn) {
+      statusProblemsBtn.classList.toggle('has-errors', errorCount > 0);
+      statusProblemsBtn.classList.toggle('has-warnings', warningCount > 0);
+      statusProblemsBtn.title =
+        total > 0 ? `${errorCount} Errors, ${warningCount} Warnings` : 'No Problems';
+    }
+
+    if (!container) return;
+    if (total === 0) {
       container.innerHTML = '<div class="problems-empty">No problems detected in the workspace.</div>';
       return;
     }
 
     // Group by resource
     const byFile = new Map<string, typeof allMarkers>();
-    allMarkers.forEach((m) => {
-      const uri = m.resource.toString();
-      if (!byFile.has(uri)) byFile.set(uri, []);
-      byFile.get(uri)!.push(m);
-    });
+    for (const m of allMarkers) {
+      const filePath = m.resource.scheme === 'file' ? m.resource.fsPath || m.resource.path : m.resource.toString();
+      if (!byFile.has(filePath)) byFile.set(filePath, []);
+      byFile.get(filePath)!.push(m);
+    }
 
     let html = '';
-    byFile.forEach((markers, uri) => {
-      const filename = uri.split('/').pop() ?? uri;
-      html += `<div class="problems-file-label">${this.escapeHtml(filename)}</div>`;
-      markers.forEach((m) => {
+    byFile.forEach((markers, filePath) => {
+      const filename = filePath.split(/[\\/]/).pop() ?? filePath;
+      html += `<div class="problems-file-label" title="${this.escapeHtml(filePath)}"><span>${this.escapeHtml(filename)}</span><span class="problems-file-count">${markers.length}</span></div>`;
+      for (const m of markers) {
         const severity = m.severity === 8 ? 'error' : m.severity === 4 ? 'warning' : 'info';
         const icon = severity === 'error' ? '✖' : severity === 'warning' ? '⚠' : 'ℹ';
-        html += `<div class="problem-row" data-uri="${uri}" data-line="${m.startLineNumber}">
+        const source = m.source ? `<span class="problem-source">${this.escapeHtml(m.source)}</span>` : '';
+        html += `<div class="problem-row" data-path="${this.escapeHtml(filePath)}" data-line="${m.startLineNumber}" data-col="${m.startColumn}">
           <span class="problem-icon ${severity}">${icon}</span>
-          <span class="problem-message">${this.escapeHtml(m.message)}</span>
-          <span class="problem-location">${m.startLineNumber}:${m.startColumn}</span>
+          <span class="problem-message" title="${this.escapeHtml(m.message)}">${this.escapeHtml(m.message)}</span>
+          ${source}
+          <span class="problem-location">[${m.startLineNumber}, ${m.startColumn}]</span>
         </div>`;
-      });
+      }
     });
 
     container.innerHTML = html;
 
-    // Click to jump to location
+    // Click to open file (if different) and jump to exact line & column
     container.querySelectorAll<HTMLElement>('.problem-row').forEach((row) => {
       row.addEventListener('click', () => {
+        const filePath = row.dataset.path ?? '';
         const line = Number(row.dataset.line ?? 1);
-        this.editor.revealLine(line);
+        const col = Number(row.dataset.col ?? 1);
+        if (filePath && filePath !== this.tabs.getActivePath() && !filePath.startsWith('untitled:')) {
+          void this.openFile(filePath).then(() => this.editor.revealLine(line, col));
+        } else {
+          this.editor.revealLine(line, col);
+        }
       });
     });
   }
@@ -1997,6 +2302,7 @@ class NexusApp {
       { label: 'Toggle Sidebar', action: () => { document.querySelector('.app-shell')?.classList.toggle('sidebar-collapsed'); this.syncSidebarResizer(); } },
       { label: 'Toggle Markdown Preview', action: () => { const p = this.tabs.getActivePath(); if (p) { const c = this.editor.getContent(p) ?? ''; const f = p.split(/[\/\\]/).pop() ?? ''; this.mdPreview.toggle(c, f, p); } } },
       { label: 'Change Language Mode', shortcut: 'Ctrl+K M', action: () => this.openLanguagePicker() },
+      { label: 'Preferences: Color Theme', action: () => this.openColorThemePicker() },
       { label: 'Extension Marketplace', action: () => void this.openExtensionMarketplace() },
       { label: 'Extensions: Install from VSIX...', action: () => void this.installExtensionFromDialog() },
       { label: "What's New", action: () => void this.openReleaseNotes() },
@@ -2094,6 +2400,12 @@ class NexusApp {
         overlay.classList.contains('hidden') ? open() : close();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.openQuickAccess();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
         waitingForChordK = true;
         if (chordTimer !== null) window.clearTimeout(chordTimer);
@@ -2117,6 +2429,284 @@ class NexusApp {
         e.preventDefault();
       }
     });
+  }
+
+  private async openQuickAccess(): Promise<void> {
+    document.getElementById('quick-access-dialog')?.remove();
+
+    type QuickAccessItem = {
+      kind: 'action' | 'file';
+      label: string;
+      hint?: string;
+      keys?: string[];
+      meta?: string;
+      iconHtml?: string;
+      searchText: string;
+      action: () => void;
+    };
+
+    const actions: QuickAccessItem[] = [
+      {
+        kind: 'action',
+        label: 'Go to File',
+        keys: ['Ctrl', 'P'],
+        searchText: 'go to file open quick access',
+        action: () => void this.pickFile(),
+      },
+      {
+        kind: 'action',
+        label: 'Show and Run Commands',
+        hint: '>',
+        keys: ['Ctrl', 'Shift', 'P'],
+        searchText: 'show and run commands palette >',
+        action: () => this.openCommandPalette(),
+      },
+      {
+        kind: 'action',
+        label: 'Search for Text',
+        hint: '%',
+        searchText: 'search for text find in workspace %',
+        action: () => void this.showSidebarPanel('search'),
+      },
+      {
+        kind: 'action',
+        label: 'Open Quick Chat',
+        keys: ['Ctrl', 'Shift', 'Alt', 'L'],
+        searchText: 'open quick chat ai assistant',
+        action: () => void this.showSidebarPanel('chat'),
+      },
+      {
+        kind: 'action',
+        label: 'Preferences: Color Theme',
+        hint: 'theme',
+        searchText: 'preferences color theme select theme catppuccin',
+        action: () => this.openColorThemePicker(),
+      },
+      {
+        kind: 'action',
+        label: 'Start Debugging',
+        hint: 'debug',
+        searchText: 'start debugging run debug f5',
+        action: () => this.debuggerModule.start(),
+      },
+    ];
+
+    const workspaceNorm = this.workspacePath?.replace(/\\/g, '/').replace(/\/+$/, '') ?? '';
+    const relLabel = (fullPath: string): string => {
+      const norm = fullPath.replace(/\\/g, '/');
+      if (workspaceNorm && norm.startsWith(`${workspaceNorm}/`)) {
+        const rel = norm.slice(workspaceNorm.length + 1);
+        const lastSlash = rel.lastIndexOf('/');
+        return lastSlash >= 0 ? rel.slice(0, lastSlash) : '';
+      }
+      return '';
+    };
+
+    const seenPaths = new Set<string>();
+    const recentItems: QuickAccessItem[] = [];
+
+    // Open tabs first (matching VS Code's recently opened section)
+    for (const tab of this.tabs.getTabs()) {
+      if (tab.path === WELCOME_TAB_PATH) continue;
+      if (seenPaths.has(tab.path)) continue;
+      seenPaths.add(tab.path);
+      const folderHint = tab.path.startsWith('__nexcode_extension__/') || tab.path.startsWith('untitled:') || tab.path === '__nexcode_settings__'
+        ? ''
+        : relLabel(tab.path);
+      recentItems.push({
+        kind: 'file',
+        label: tab.name,
+        hint: folderHint,
+        meta: recentItems.length === 0 ? 'recently opened' : undefined,
+        iconHtml: renderFileIconTabHtml(tab.name),
+        searchText: `${tab.name} ${tab.path}`,
+        action: () => this.tabs.setActive(tab.path),
+      });
+    }
+
+    const recentPaths = await this.refreshRecentFiles();
+    for (const fullPath of recentPaths) {
+      if (seenPaths.has(fullPath)) continue;
+      seenPaths.add(fullPath);
+      const name = basename(fullPath);
+      recentItems.push({
+        kind: 'file',
+        label: name,
+        hint: relLabel(fullPath),
+        meta: recentItems.length === 0 ? 'recently opened' : undefined,
+        iconHtml: renderFileIconTabHtml(name),
+        searchText: `${name} ${fullPath}`,
+        action: () => void this.openFile(fullPath),
+      });
+    }
+
+    const overlay = document.createElement('div');
+    overlay.id = 'quick-access-dialog';
+    overlay.className = 'quick-access-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'Open Quick Access');
+    overlay.innerHTML = `
+      <div class="quick-access-box">
+        <div class="quick-access-input-row">
+          <input
+            type="text"
+            class="quick-access-input"
+            placeholder="Search files by name (append : to go to line or @ to go to symbol), or paste a link"
+            spellcheck="false"
+            autocomplete="off"
+            aria-label="Open Quick Access"
+          />
+        </div>
+        <div class="quick-access-list" role="listbox"></div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const input = overlay.querySelector<HTMLInputElement>('.quick-access-input')!;
+    const list = overlay.querySelector<HTMLElement>('.quick-access-list')!;
+    let visibleItems: QuickAccessItem[] = [];
+    let activeIdx = 0;
+
+    const close = () => {
+      overlay.remove();
+    };
+
+    const runItem = (index: number) => {
+      const item = visibleItems[index];
+      close();
+      item?.action();
+    };
+
+    const setActive = (idx: number) => {
+      const rows = list.querySelectorAll<HTMLElement>('.quick-access-item');
+      rows.forEach((row, i) => row.classList.toggle('active', i === idx));
+      activeIdx = idx;
+      rows[idx]?.scrollIntoView({ block: 'nearest' });
+    };
+
+    const renderRow = (item: QuickAccessItem, idx: number): string => {
+      const keysHtml = item.keys?.length
+        ? `<span class="quick-access-keys">${item.keys
+            .map((k) => `<kbd>${this.escapeHtml(k)}</kbd>`)
+            .join('<span class="quick-access-key-sep">+</span>')}</span>`
+        : '';
+      const metaHtml = item.meta
+        ? `<span class="quick-access-item-meta">${this.escapeHtml(item.meta)}</span>`
+        : '';
+      const iconHtml = item.iconHtml
+        ? `<span class="quick-access-item-icon">${item.iconHtml}</span>`
+        : '';
+      const hintHtml = item.hint
+        ? `<span class="quick-access-item-hint">${this.escapeHtml(item.hint)}</span>`
+        : '';
+
+      return `
+        <div class="quick-access-item${idx === 0 ? ' active' : ''}" data-index="${idx}" role="option" aria-selected="${idx === 0}">
+          <span class="quick-access-item-left">
+            ${iconHtml}
+            <span class="quick-access-item-label">${this.escapeHtml(item.label)}</span>
+            ${hintHtml}
+          </span>
+          ${keysHtml}${metaHtml}
+        </div>`;
+    };
+
+    const render = (rawQuery: string) => {
+      const trimmed = rawQuery.trim();
+      const q = trimmed.toLowerCase();
+
+      const matchedActions = q
+        ? actions.filter((item) => item.searchText.toLowerCase().includes(q) || item.label.toLowerCase().includes(q))
+        : actions;
+      const matchedFiles = q
+        ? recentItems.filter((item) => item.searchText.toLowerCase().includes(q))
+        : recentItems;
+
+      visibleItems = [...matchedActions, ...matchedFiles];
+      activeIdx = visibleItems.length > 0 ? 0 : -1;
+
+      if (visibleItems.length === 0) {
+        list.innerHTML = '<div class="quick-access-empty">No matching results</div>';
+        return;
+      }
+
+      const parts: string[] = [];
+      let idx = 0;
+      for (const item of matchedActions) {
+        parts.push(renderRow(item, idx++));
+      }
+      if (matchedActions.length > 0 && matchedFiles.length > 0) {
+        parts.push('<div class="quick-access-separator" role="separator"></div>');
+      }
+      for (const item of matchedFiles) {
+        parts.push(renderRow(item, idx++));
+      }
+      list.innerHTML = parts.join('');
+
+      list.querySelectorAll<HTMLElement>('.quick-access-item').forEach((row) => {
+        row.addEventListener('mouseenter', () => setActive(Number(row.dataset.index)));
+        row.addEventListener('click', () => runItem(Number(row.dataset.index)));
+      });
+    };
+
+    input.addEventListener('input', () => {
+      const value = input.value;
+      if (value === '>') {
+        close();
+        this.openCommandPalette();
+        return;
+      }
+      if (value === '%') {
+        close();
+        void this.showSidebarPanel('search');
+        return;
+      }
+      render(value);
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+        this.editor?.focus();
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const trimmed = input.value.trim().toLowerCase();
+        if (trimmed === 'theme') {
+          close();
+          this.openColorThemePicker();
+          return;
+        }
+        if (trimmed === 'debug') {
+          close();
+          this.debuggerModule.start();
+          return;
+        }
+        if (activeIdx >= 0) runItem(activeIdx);
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActive(Math.min(activeIdx + 1, visibleItems.length - 1));
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActive(Math.max(activeIdx - 1, 0));
+      }
+    });
+
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) {
+        close();
+        this.editor?.focus();
+      }
+    });
+
+    render('');
+    requestAnimationFrame(() => input.focus());
   }
 
   private openLanguagePicker(): void {
@@ -2428,7 +3018,7 @@ class NexusApp {
   private async applySettings(partial: Partial<AppSettings>): Promise<void> {
     const apply = async () => {
       this.settings = await window.electronAPI.setSettings(partial);
-      document.body.dataset.theme = this.settings.theme;
+      this.applyActiveColorTheme();
       document.body.classList.toggle('reduce-motion', this.settings.reducedMotion ?? false);
       this.applyGlobalFont();
       this.editor.applySettings(this.settings);
@@ -2582,11 +3172,16 @@ class NexusApp {
           this.tabs.openTab(tabInfo.path);
           await this.showTextTab(tabInfo.path, '');
         } else {
-          // Saved / Clean tab
+          // Saved / Clean tab — lazily register the tab bar entry on startup;
+          // only read and mount the Monaco model immediately for the active tab.
           try {
-            const exists = await window.electronAPI.exists(tabInfo.path);
-            if (exists) {
-              await this.openFile(tabInfo.path);
+            if (tabInfo.path === session.activeTab) {
+              const exists = await window.electronAPI.exists(tabInfo.path);
+              if (exists) {
+                await this.openFile(tabInfo.path);
+              }
+            } else {
+              this.tabs.openTab(tabInfo.path);
             }
           } catch {
             /* ignore missing files */
@@ -2619,18 +3214,21 @@ class NexusApp {
     await this.explorer.loadFolder(folder);
     if (updateTerminalShell) await this.terminal.changeDirectory(folder, false);
     // Extensions are global (per-user), like VSCode — not re-scanned per
-    // workspace. We still opportunistically pick up legacy
-    // `.nexcode/extensions` folders inside the opened workspace, additively.
-    await this.vsixStore.scanWorkspace(folder, this.pluginHost);
-    this.refreshExtensionLists();
+    // workspace. Opportunistically pick up legacy `.nexcode/extensions` in the
+    // background so folder opening stays snappy.
+    window.setTimeout(() => {
+      void this.vsixStore.scanWorkspace(folder, this.pluginHost).then(() => {
+        this.refreshExtensionLists();
+      });
+    }, 450);
     this.explorer.getTimeline().clear();
     this.pluginHost.emit('folderOpened', folder);
     this.gitPanel.setWorkspace(folder);
-    void this.refreshGitBranch();
+    this.editor.setWorkspacePath(folder);
     this.updateViewState();
     // Auto-add .nexcode to .gitignore so NexCode's own data (custom assets,
     // run configs, easter eggs) don't pollute the user's Source Control panel.
-    void this.ensureNexcodeGitignored(folder);
+    window.setTimeout(() => void this.ensureNexcodeGitignored(folder), 1200);
   }
 
   /** Ensures `.nexcode` is listed in the workspace's `.gitignore`. */
@@ -2664,6 +3262,21 @@ class NexusApp {
   }
 
   private async installExtensionFromDialog(): Promise<void> {
+    if (window.electronAPI.isWeb) {
+      const file = await pickWebExtensionFile();
+      if (!file) return;
+      if (!window.confirm(`Install ${file.name}?\n\nOn NexCode Web, themes, icon themes, and pure JS extensions are stored in your browser (IndexedDB). Extensions requiring Node.js APIs are not supported in the browser.`)) return;
+      try {
+        const installed = await this.vsixStore.installWebExtension(file.name, file.bytes);
+        this.refreshExtensionLists();
+        this.pushNotification(`Installed extension "${installed.manifest.name}"`, 'info');
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        window.alert(`Failed to install extension:\n\n${message}`);
+      }
+      return;
+    }
+
     const sourcePath = await window.electronAPI.openExtensionFile();
     if (!sourcePath) return;
     const extensionName = sourcePath.split(/[\\/]/).pop() ?? 'extension package';
@@ -2684,7 +3297,17 @@ class NexusApp {
       id: theme.id,
       label: theme.label,
     }));
+    const colorThemes = this.vsixStore.getColorThemes();
+    for (const theme of colorThemes) {
+      this.editor?.registerCustomTheme(theme);
+    }
     this.settingsPanel?.setIconThemes(iconThemes);
+    this.settingsPanel?.setColorThemes(
+      colorThemes.map((theme) => ({ id: theme.id, label: theme.label })),
+    );
+    this.statusBar?.setCustomThemeLabels(
+      colorThemes.map((theme) => ({ id: theme.id, label: theme.label })),
+    );
     this.settingsPanel?.setInstalledExtensions(
       installed.map((entry) => ({
         id: entry.manifest.id,
@@ -2697,9 +3320,40 @@ class NexusApp {
         paths: entry.paths,
         scope: entry.scope,
         iconThemeCount: entry.iconThemes.length,
+        colorThemeCount: entry.colorThemes.length,
       })),
     );
     this.applyActiveIconTheme();
+    this.applyActiveColorTheme();
+    this.renderExtensionActivityBarItems();
+  }
+
+  private renderExtensionActivityBarItems(): void {
+    const container = document.getElementById('ext-activity-bar-items');
+    if (!container) return;
+    const items = this.vsixStore.getActivityBarItems();
+    container.innerHTML = '';
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'activity-item activity-ext-item';
+      btn.dataset.panel = `ext:${item.id}`;
+      btn.title = item.title;
+      btn.setAttribute('aria-label', item.title);
+      if (item.iconUrl) {
+        const img = document.createElement('img');
+        img.src = item.iconUrl;
+        img.alt = item.title;
+        img.className = 'activity-ext-icon';
+        btn.appendChild(img);
+      } else {
+        btn.textContent = item.title.slice(0, 1).toUpperCase();
+      }
+      btn.addEventListener('click', () => {
+        void this.showSidebarPanel(`ext:${item.id}`);
+      });
+      container.appendChild(btn);
+    }
   }
 
   private async uninstallExtensionFromSettings(extension: InstalledExtensionSummary): Promise<void> {
@@ -2708,7 +3362,10 @@ class NexusApp {
     if (this.settings.iconTheme && result.removedIconThemeIds.includes(this.settings.iconTheme)) {
       settingsPatch.iconTheme = 'default';
     }
-    if (result.removedThemeId && this.settings.theme === result.removedThemeId) {
+    if (
+      (result.removedThemeId && this.settings.theme === result.removedThemeId) ||
+      result.removedColorThemeIds.includes(this.settings.theme)
+    ) {
       settingsPatch.theme = 'dark';
     }
     if (Object.keys(settingsPatch).length > 0) {
@@ -2731,17 +3388,173 @@ class NexusApp {
     this.gitPanel?.refreshIcons();
   }
 
+  private applyActiveColorTheme(themeId: string = this.settings.theme): void {
+    const custom = this.vsixStore.getColorTheme(themeId);
+    this.vsixStore.applyColorThemeCss(custom);
+    document.body.dataset.theme = themeId;
+    this.editor?.applyThemeId(themeId);
+    this.statusBar?.applySettings({ ...this.settings, theme: themeId as AppTheme });
+  }
+
+  private openColorThemePicker(options?: { filterExtensionId?: string }): void {
+    const builtIn: Array<{ id: string; label: string }> = [
+      { id: 'dark', label: 'Dark' },
+      { id: 'light', label: 'Light' },
+      { id: 'cute', label: 'Cute Sakura' },
+      { id: 'midnight', label: 'Midnight Neon' },
+      { id: 'forest', label: 'Forest Mint' },
+      { id: 'rose', label: 'Rose Latte' },
+      { id: 'high-contrast-dark', label: 'High Contrast Dark' },
+    ];
+    const custom = this.vsixStore.getColorThemes().map((t) => ({
+      id: t.id,
+      label: t.label,
+      extensionId: t.extensionId,
+    }));
+
+    const prioritized = options?.filterExtensionId
+      ? [
+          ...custom.filter((t) => t.extensionId === options.filterExtensionId),
+          ...custom.filter((t) => t.extensionId !== options.filterExtensionId),
+        ]
+      : custom;
+    const allThemes: Array<{ id: string; label: string }> = [...prioritized, ...builtIn];
+
+    document.getElementById('color-theme-quick-access')?.remove();
+
+    const previousTheme = this.settings.theme;
+    const overlay = document.createElement('div');
+    overlay.id = 'color-theme-quick-access';
+    overlay.className = 'quick-access-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'Select Color Theme');
+    overlay.innerHTML = `
+      <div class="quick-access-box">
+        <div class="quick-access-input-row">
+          <input type="text" class="quick-access-input" placeholder="Select Color Theme" spellcheck="false" autocomplete="off" aria-label="Search color themes" />
+        </div>
+        <div class="quick-access-list" role="listbox"></div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const input = overlay.querySelector<HTMLInputElement>('.quick-access-input')!;
+    const list = overlay.querySelector<HTMLElement>('.quick-access-list')!;
+    let filtered = allThemes;
+    let activeIdx = 0;
+    let committed = false;
+
+    const preview = (themeId: string | undefined) => {
+      if (!themeId) return;
+      this.applyActiveColorTheme(themeId);
+    };
+
+    const close = (revert: boolean) => {
+      overlay.remove();
+      if (revert && !committed) {
+        this.applyActiveColorTheme(previousTheme);
+      }
+      this.editor?.focus();
+    };
+
+    const commit = (idx: number) => {
+      const selected = filtered[idx];
+      if (!selected) return;
+      committed = true;
+      close(false);
+      void this.applySettings({ theme: selected.id as AppTheme });
+    };
+
+    const setActive = (idx: number) => {
+      const items = list.querySelectorAll<HTMLElement>('.quick-access-item');
+      items.forEach((el, i) => el.classList.toggle('active', i === idx));
+      activeIdx = idx;
+      items[idx]?.scrollIntoView({ block: 'nearest' });
+      preview(filtered[idx]?.id);
+    };
+
+    const renderList = (items: typeof allThemes) => {
+      filtered = items;
+      activeIdx = items.length > 0 ? 0 : -1;
+      list.innerHTML = items.length === 0
+        ? '<div class="quick-access-empty">No matching color themes</div>'
+        : items
+            .map((theme, i) => {
+              const isCurrent = theme.id === previousTheme;
+              return `
+                <div class="quick-access-item${i === 0 ? ' active' : ''}" data-index="${i}" role="option" aria-selected="${i === 0}">
+                  <span class="quick-access-item-label">${this.escapeHtml(theme.label)}</span>
+                  ${isCurrent ? '<span class="quick-access-item-meta">current</span>' : ''}
+                </div>`;
+            })
+            .join('');
+
+      list.querySelectorAll<HTMLElement>('.quick-access-item').forEach((el) => {
+        el.addEventListener('mouseenter', () => setActive(Number(el.dataset.index)));
+        el.addEventListener('click', () => commit(Number(el.dataset.index)));
+      });
+    };
+
+    input.addEventListener('input', () => {
+      const q = input.value.trim().toLowerCase();
+      renderList(q ? allThemes.filter((t) => t.label.toLowerCase().includes(q) || t.id.toLowerCase().includes(q)) : allThemes);
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close(true);
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commit(activeIdx);
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActive(Math.min(activeIdx + 1, filtered.length - 1));
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActive(Math.max(activeIdx - 1, 0));
+      }
+    });
+
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) close(true);
+    });
+
+    renderList(allThemes);
+    if (filtered.length > 0 && options?.filterExtensionId) {
+      preview(filtered[0].id);
+    }
+    requestAnimationFrame(() => input.focus());
+  }
+
   private async installMarketplaceExtension(extension: MarketplaceExtensionResult): Promise<void> {
     const fileName = `${extension.identifier}-${extension.version}.vsix`;
     const vsixPath = await window.electronAPI.downloadMarketplaceExtension(extension.downloadUrl, fileName);
-    await this.vsixStore.installFromPath(vsixPath, this.pluginHost);
+    try {
+      await this.vsixStore.installFromPath(vsixPath, this.pluginHost);
+    } catch (err) {
+      // Remove the downloaded VSIX package so failed installs don't leave junk files on disk.
+      await window.electronAPI.uninstallExtensionFile(vsixPath).catch(() => undefined);
+      throw err;
+    }
     this.refreshExtensionLists();
+
+    const installedExt = this.vsixStore.getExtensions().find((e) => e.manifest.id === extension.identifier);
+    if (installedExt && installedExt.colorThemes.length > 0) {
+      this.openColorThemePicker({ filterExtensionId: installedExt.manifest.id });
+    }
   }
 
   private openExtensionDetails(extension: MarketplaceExtensionResult, installed: boolean): void {
     const path = `__nexcode_extension__/${encodeURIComponent(extension.identifier)}`;
     this.extensionDetails.set(path, { extension, installed });
-    this.tabs.openTab(path);
+    this.tabs.openTab(path, { preview: true });
     this.showExtensionDetailsTab(path);
   }
 
@@ -2763,6 +3576,11 @@ class NexusApp {
     view.classList.remove('hidden');
 
     const { extension, installed } = detail;
+    const activeTab = detail.activeTab ?? 'details';
+    const localExt = this.vsixStore.getExtensions().find((e) => e.manifest.id === extension.identifier);
+    const iconThemes = localExt?.iconThemes ?? [];
+    const colorThemes = localExt?.colorThemes ?? [];
+
     const icon = extension.iconUrl
       ? `<img class="extension-detail-icon" src="${this.escapeHtml(extension.iconUrl)}" alt="">`
       : '<div class="extension-detail-icon extension-icon-fallback">◇</div>';
@@ -2771,6 +3589,76 @@ class NexusApp {
     const downloads = extension.installs == null ? '—' : extension.installs.toLocaleString();
     const rating = extension.rating == null ? 'No ratings' : `★ ${extension.rating.toFixed(1)} (${extension.ratingCount ?? 0})`;
     const marketplaceUrl = `https://open-vsx.org/extension/${encodeURIComponent(extension.publisher)}/${encodeURIComponent(extension.name)}`;
+
+    const renderBodyHtml = (): string => {
+      if (activeTab === 'features') {
+        const commands = localExt?.manifest.commands ?? [];
+        const themeItems = iconThemes
+          .map(
+            (t) =>
+              `<li><strong>${this.escapeHtml(t.label)}</strong> <code>${this.escapeHtml(t.id)}</code></li>`,
+          )
+          .join('');
+        const cmdItems = commands
+          .map(
+            (c) =>
+              `<li><strong>${this.escapeHtml(c.title)}</strong> <code>${this.escapeHtml(c.id)}</code></li>`,
+          )
+          .join('');
+        if (!themeItems && !cmdItems) {
+          return `<p class="extension-doc-muted">${installed ? 'No contributed commands or icon themes detected.' : 'Install this extension to inspect its contributed features.'}</p>`;
+        }
+        return [
+          themeItems ? `<h2>File Icon Themes</h2><ul>${themeItems}</ul>` : '',
+          cmdItems ? `<h2>Commands</h2><ul>${cmdItems}</ul>` : '',
+        ].join('');
+      }
+
+      if (activeTab === 'changelog') {
+        if (detail.loadingDocs && !detail.docs?.changelog) {
+          return '<p class="extension-doc-muted">Loading changelog…</p>';
+        }
+        if (detail.docs?.changelog) {
+          return renderMarkdown(detail.docs.changelog);
+        }
+        return '<p class="extension-doc-muted">No changelog is available for this extension.</p>';
+      }
+
+      // details tab
+      if (detail.loadingDocs && !detail.docs?.readme) {
+        return '<p class="extension-doc-muted">Loading README…</p>';
+      }
+      if (detail.docs?.readme) {
+        return renderMarkdown(detail.docs.readme);
+      }
+      return `<h2>${this.escapeHtml(extension.displayName)}</h2><p>${this.escapeHtml(extension.description || 'No additional details are available for this extension.')}</p><p>Extension ID: <code>${this.escapeHtml(extension.identifier)}</code></p>`;
+    };
+
+    const categoriesHtml =
+      detail.docs?.categories?.length
+        ? `<h2>Categories</h2><div class="extension-categories">${detail.docs.categories
+            .map((cat) => `<span class="extension-category-chip">${this.escapeHtml(cat)}</span>`)
+            .join('')}</div>`
+        : '';
+
+    const setIconThemeBtn =
+      installed && iconThemes.length > 0
+        ? `<button type="button" class="extension-primary-action" data-action="set-icon-theme">Set File Icon Theme</button>`
+        : '';
+
+    const setColorThemeBtn =
+      installed && colorThemes.length > 0
+        ? `<button type="button" class="extension-primary-action" data-action="set-color-theme">Set Color Theme</button>`
+        : '';
+
+    const primaryInstallBtn = installed
+      ? `<button type="button" disabled>Installed</button>`
+      : `<button type="button" class="extension-primary-action" data-action="install">Install</button>`;
+
+    const lastUpdated = detail.docs?.publishedDate
+      ? new Date(detail.docs.publishedDate).toLocaleDateString()
+      : null;
+
     view.innerHTML = `
       <div class="extension-detail-scroll">
         <header class="extension-detail-header">
@@ -2782,17 +3670,37 @@ class NexusApp {
           </div>
           <p class="extension-detail-description">${this.escapeHtml(extension.description || 'No description provided.')}</p>
           <div class="extension-detail-actions">
-            <button type="button" class="extension-primary-action" data-action="install" ${installed ? 'disabled' : ''}>${installed ? 'Installed' : 'Install'}</button>
+            ${setColorThemeBtn}
+            ${setIconThemeBtn}
+            ${primaryInstallBtn}
             <button type="button" data-action="open-marketplace">Open in Open VSX</button>
           </div>
         </header>
-        <nav class="extension-detail-tabs"><span class="active">DETAILS</span><span>FEATURES</span><span>CHANGELOG</span></nav>
+        <nav class="extension-detail-tabs" role="tablist">
+          <button type="button" role="tab" data-tab="details" class="${activeTab === 'details' ? 'active' : ''}">DETAILS</button>
+          <button type="button" role="tab" data-tab="features" class="${activeTab === 'features' ? 'active' : ''}">FEATURES</button>
+          <button type="button" role="tab" data-tab="changelog" class="${activeTab === 'changelog' ? 'active' : ''}">CHANGELOG</button>
+        </nav>
         <div class="extension-detail-content">
-          <section class="extension-readme"><h2>${this.escapeHtml(extension.displayName)}</h2><p>${this.escapeHtml(extension.description || 'No additional details are available for this extension.')}</p><p>Extension ID: <code>${this.escapeHtml(extension.identifier)}</code></p></section>
-          <aside class="extension-installation-info"><h2>Installation</h2><dl><dt>Identifier</dt><dd>${this.escapeHtml(extension.identifier)}</dd><dt>Version</dt><dd>${version}</dd><dt>Downloads</dt><dd>${downloads}</dd><dt>Rating</dt><dd>${this.escapeHtml(rating)}</dd></dl><h2>Marketplace</h2><a href="${this.escapeHtml(marketplaceUrl)}" data-action="open-marketplace-link">Open VSX</a></aside>
+          <section class="extension-readme md-preview-body">${renderBodyHtml()}</section>
+          <aside class="extension-installation-info">
+            <h2>Installation</h2>
+            <dl>
+              <dt>Identifier</dt><dd>${this.escapeHtml(extension.identifier)}</dd>
+              <dt>Version</dt><dd>${version}</dd>
+              <dt>Downloads</dt><dd>${downloads}</dd>
+              <dt>Rating</dt><dd>${this.escapeHtml(rating)}</dd>
+              ${detail.docs?.license ? `<dt>License</dt><dd>${this.escapeHtml(detail.docs.license)}</dd>` : ''}
+              ${lastUpdated ? `<dt>Updated</dt><dd>${this.escapeHtml(lastUpdated)}</dd>` : ''}
+            </dl>
+            <h2>Marketplace</h2>
+            <a href="${this.escapeHtml(marketplaceUrl)}" data-action="open-marketplace-link">Open VSX</a>
+            ${categoriesHtml}
+          </aside>
         </div>
       </div>
     `;
+
     view.querySelector<HTMLImageElement>('.extension-detail-icon')?.addEventListener('error', (event) => {
       const img = event.currentTarget as HTMLImageElement;
       const fallback = document.createElement('div');
@@ -2800,6 +3708,26 @@ class NexusApp {
       fallback.textContent = '◇';
       img.replaceWith(fallback);
     }, { once: true });
+
+    view.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((tabBtn) => {
+      tabBtn.addEventListener('click', () => {
+        const nextTab = tabBtn.dataset.tab as 'details' | 'features' | 'changelog';
+        detail.activeTab = nextTab;
+        this.extensionDetails.set(path, detail);
+        this.showExtensionDetailsTab(path);
+      });
+    });
+
+    view.querySelector('[data-action="set-icon-theme"]')?.addEventListener('click', () => {
+      const theme = iconThemes[0];
+      if (!theme) return;
+      void this.applySettings({ iconTheme: theme.id });
+    });
+
+    view.querySelector('[data-action="set-color-theme"]')?.addEventListener('click', () => {
+      this.openColorThemePicker({ filterExtensionId: extension.identifier });
+    });
+
     view.querySelector('[data-action="open-marketplace"]')?.addEventListener('click', () => {
       void window.electronAPI.openExternal(marketplaceUrl);
     });
@@ -2807,13 +3735,24 @@ class NexusApp {
       event.preventDefault();
       void window.electronAPI.openExternal(marketplaceUrl);
     });
+
+    view.querySelectorAll<HTMLAnchorElement>('.extension-readme a[href]').forEach((anchor) => {
+      anchor.addEventListener('click', (event) => {
+        const href = anchor.getAttribute('href') ?? '';
+        if (/^https?:\/\//i.test(href)) {
+          event.preventDefault();
+          void window.electronAPI.openExternal(href);
+        }
+      });
+    });
+
     view.querySelector<HTMLButtonElement>('[data-action="install"]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
       button.disabled = true;
       button.textContent = 'Installing…';
       try {
         await this.installMarketplaceExtension(extension);
-        this.extensionDetails.set(path, { extension, installed: true });
+        this.extensionDetails.set(path, { ...detail, extension, installed: true });
         this.showExtensionDetailsTab(path);
       } catch (error) {
         button.disabled = false;
@@ -2821,9 +3760,70 @@ class NexusApp {
         window.alert(`Failed to install extension:\n\n${error instanceof Error ? error.message : String(error)}`);
       }
     });
+
     this.statusBar.setFile(`Extension: ${extension.displayName}`);
     this.statusBar.setInternalPage('Extension');
     this.updateRunButtonForActiveTab();
+
+    // Load README.md / CHANGELOG.md asynchronously once per opened extension.
+    if (!detail.docs && !detail.loadingDocs) {
+      detail.loadingDocs = true;
+      this.extensionDetails.set(path, detail);
+      void this.loadExtensionDocsForTab(path, extension, installed);
+    }
+  }
+
+  private async loadExtensionDocsForTab(
+    path: string,
+    extension: MarketplaceExtensionResult,
+    installed: boolean,
+  ): Promise<void> {
+    let localDocs: { readme: string | null; changelog: string | null } = { readme: null, changelog: null };
+    if (installed) {
+      localDocs = await this.vsixStore.getExtensionDocs(extension.identifier);
+    }
+
+    let remoteDocs: MarketplaceExtensionDetails = {
+      readme: null,
+      changelog: null,
+      categories: [],
+      tags: [],
+      license: null,
+      repository: null,
+      homepage: null,
+      publishedDate: null,
+    };
+
+    if ((!localDocs.readme || !localDocs.changelog) && extension.publisher && extension.name) {
+      try {
+        remoteDocs = await window.electronAPI.getMarketplaceExtensionDetails(
+          extension.publisher,
+          extension.name,
+          extension.version,
+        );
+      } catch {
+        /* ignore network errors; fall back to local docs or description */
+      }
+    }
+
+    const current = this.extensionDetails.get(path);
+    if (!current) return;
+    current.loadingDocs = false;
+    current.docs = {
+      readme: localDocs.readme ?? remoteDocs.readme,
+      changelog: localDocs.changelog ?? remoteDocs.changelog,
+      categories: remoteDocs.categories,
+      tags: remoteDocs.tags,
+      license: remoteDocs.license,
+      repository: remoteDocs.repository,
+      homepage: remoteDocs.homepage,
+      publishedDate: remoteDocs.publishedDate,
+    };
+    this.extensionDetails.set(path, current);
+
+    if (this.tabs.getActivePath() === path) {
+      this.showExtensionDetailsTab(path);
+    }
   }
 
   private async refreshGitBranch(): Promise<void> {
@@ -2861,13 +3861,13 @@ class NexusApp {
     this.syncSessionState();
   }
 
-  private async openFile(path: string, forceText = false): Promise<void> {
+  private async openFile(path: string, forceText = false, preview = false): Promise<void> {
     if (this.releaseNotes.isReleaseNotesPath(path)) {
       await this.openReleaseNotes();
       return;
     }
 
-    this.tabs.openTab(path);
+    this.tabs.openTab(path, { preview });
     document.getElementById('extension-detail-view')?.classList.add('hidden');
     this.statusBar.setFile(path);
     this.welcome.hide();
@@ -2980,6 +3980,8 @@ class NexusApp {
   }
 
   private async showTextTab(path: string, content: string, checkUnicode = false): Promise<void> {
+    if (this.tabs.getActivePath() !== path) return;
+    this.welcome.hide();
     this.releaseNotes.hide();
     this.binaryView.hide();
     this.browserView.hide();

@@ -1,9 +1,8 @@
 /**
  * afterPack hooks:
  * - win32:  Embed app icon into NexCode IDE.exe BEFORE NSIS/portable wrappers.
- * - linux:  Remove chrome-sandbox SUID helper to avoid "SUID sandbox helper … not configured correctly"
- *           errors on AppImage (FUSE mount prevents setting root:4755). --no-sandbox is already passed,
- *           but Chromium still fatally checks for the SUID binary.
+ * - linux:  Preserve chrome-sandbox so electron-builder's postinst can configure
+ *           SUID (4755) or user-namespace (0755) permissions properly on install.
  */
 const fs = require('fs');
 const path = require('path');
@@ -15,9 +14,9 @@ module.exports = async function afterPack(context) {
     return;
   }
 
-  // ---- Linux: disable SUID sandbox helper ----
+  // ---- Linux: verify chrome-sandbox is preserved ----
   if (context.electronPlatformName === 'linux') {
-    removeChromeSandbox(context);
+    ensureChromeSandbox(context);
   }
 };
 
@@ -53,21 +52,23 @@ async function embedIcon(context) {
 }
 
 /**
- * Remove or disable chrome-sandbox so that the SUID sandbox check does not
- * fatally abort on AppImage (where FUSE mounts prevent setting root:4755).
+ * Ensure chrome-sandbox is kept intact in Linux packages and is executable.
+ * For .deb/.rpm installs, electron-builder's default postinst template
+ * configures chmod 4755 (when user namespaces are unavailable) or 0755.
  */
-function removeChromeSandbox(context) {
+function ensureChromeSandbox(context) {
   const sandboxPath = path.join(context.appOutDir, 'chrome-sandbox');
   if (!fs.existsSync(sandboxPath)) {
-    console.log('[afterPack] No chrome-sandbox found — nothing to remove.');
+    console.warn(`[afterPack] WARNING: chrome-sandbox not found at ${sandboxPath}`);
     return;
   }
   try {
-    // Remove the binary entirely — Electron will fall back to namespace sandbox
-    // and respect the --no-sandbox flag without crashing.
-    fs.unlinkSync(sandboxPath);
-    console.log(`[afterPack] Removed SUID sandbox helper: ${sandboxPath}`);
+    const stat = fs.statSync(sandboxPath);
+    if ((stat.mode & 0o755) !== 0o755) {
+      fs.chmodSync(sandboxPath, 0o755);
+    }
+    console.log(`[afterPack] Verified chrome-sandbox: ${sandboxPath}`);
   } catch (err) {
-    console.error(`[afterPack] Failed to remove chrome-sandbox: ${err.message}`);
+    console.warn(`[afterPack] Could not verify chrome-sandbox permissions: ${err.message}`);
   }
 }

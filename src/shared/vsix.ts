@@ -19,6 +19,26 @@ export interface VsixIconThemeContribution {
   path: string;
 }
 
+export interface VsixThemeContribution {
+  id?: string;
+  label: string;
+  uiTheme?: string;
+  path: string;
+}
+
+export interface VsixViewContainerContribution {
+  id: string;
+  title: string;
+  icon?: string;
+}
+
+export interface VsixViewContribution {
+  id: string;
+  name?: string;
+  type?: string;
+  when?: string;
+}
+
 export interface VsixExtensionManifest {
   id: string;
   name: string;
@@ -38,6 +58,12 @@ export interface VsixExtensionManifest {
   contributes?: {
     commands?: VsixCommandContribution[];
     iconThemes?: VsixIconThemeContribution[];
+    themes?: VsixThemeContribution[];
+    viewsContainers?: {
+      activitybar?: VsixViewContainerContribution[];
+      panel?: VsixViewContainerContribution[];
+    };
+    views?: Record<string, VsixViewContribution[]>;
   };
   commands?: VsixCommandContribution[];
   iconThemes?: VsixIconThemeContribution[];

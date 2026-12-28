@@ -318,3 +318,162 @@
 .editor-picker-item.active .editor-picker-item-detail {
   opacity: 0.85;
 }
+
+/* ── VS Code-style Open Quick Access (Select Color Theme) ─────────────────── */
+.quick-access-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2200;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 6px;
+  background: transparent;
+}
+
+.quick-access-box {
+  width: 600px;
+  max-width: 92vw;
+  max-height: 460px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+  background: var(--bg-dropdown, var(--bg-panel, #252526));
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+}
+
+.quick-access-input-row {
+  padding: 6px 8px;
+}
+
+.quick-access-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--focus-border, #a899d6);
+  border-radius: 3px;
+  background: var(--bg-input, #3c3c3c);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.quick-access-input::placeholder {
+  color: var(--text-muted);
+}
+
+.quick-access-list {
+  overflow-y: auto;
+  flex: 1;
+  padding: 2px 4px 6px;
+}
+
+.quick-access-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.quick-access-item:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+}
+
+.quick-access-item.active {
+  background: var(--bg-selected, rgba(255, 255, 255, 0.12));
+  color: var(--text-primary);
+}
+
+.quick-access-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-access-item-meta {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.quick-access-empty {
+  padding: 14px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.quick-access-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-subtle, rgba(255, 255, 255, 0.1));
+}
+
+.quick-access-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.quick-access-item-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.quick-access-item-icon .tree-icon,
+.quick-access-item-icon img {
+  width: 16px;
+  height: 16px;
+}
+
+.quick-access-item-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-access-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.quick-access-keys kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--bg-panel, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.quick-access-key-sep {
+  color: var(--text-muted);
+  font-size: 10px;
+  padding: 0 1px;
+}

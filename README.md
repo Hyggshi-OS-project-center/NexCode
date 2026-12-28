@@ -18,8 +18,6 @@
 [![Vite](https://hyggshi-badge.vercel.app/api/badge?message=8.3.5&label=Vite&color=6366f1&labelColor=0f172a&style=plastic&icon=vite&animation=gradient-shift)](https://vitejs.dev/)
 [![Monaco Editor](https://hyggshi-badge.vercel.app/api/badge?message=0.55.x&label=monaco+editor&color=6366f1&labelColor=0f172a&style=plastic&animation=gradient-shift)](https://microsoft.github.io/monaco-editor/)
 
-[![NexCode v 4.2.0 test local](https://hyggshi-badge.vercel.app/api/badge?message=v+4.2.0+test+local&label=NexCode&color=6366f1&labelColor=0f172a&style=hyggshi&shape=cyberpunk&icon=nexcode&animation=gradient-shift)](https://hyggshi-badge.vercel.app/api/badge?message=v+4.2.0+test+local&label=NexCode&color=6366f1&labelColor=0f172a&style=hyggshi&shape=cyberpunk&icon=nexcode&animation=gradient-shift)
-
 [![Stars](https://hyggshi-badge.vercel.app/api/github/stars/Hyggshi-OS-project-center/NexCode?style=plastic&color=6366f1&labelColor=0f172a&animation=gradient-shift&icon=star)](https://github.com/Hyggshi-OS-project-center/NexCode/stargazers)
 [![Forks](https://hyggshi-badge.vercel.app/api/github/forks/Hyggshi-OS-project-center/NexCode?style=plastic&color=6366f1&labelColor=0f172a&animation=gradient-shift&icon=gitfork)](https://github.com/Hyggshi-OS-project-center/NexCode/forks)
 [![Issues](https://hyggshi-badge.vercel.app/api/github/issues/Hyggshi-OS-project-center/NexCode?style=plastic&color=6366f1&labelColor=0f172a&animation=gradient-shift)](https://github.com/Hyggshi-OS-project-center/NexCode/issues)
@@ -221,4 +219,8 @@ Please refer to the [Core Feature Set](docs/CORE_FEATURES.md) and [Extension Dev
 
 Copyright © Hyggshi OS Project Center. All rights reserved.
 
-Licensed under the [MIT License](LICENSE).
+NexCode IDE references both license files at the repository root:
+- **[MIT License](LICENSE)** — Standard permissive terms as listed in `package.json`.
+- **[Hyggshi OS License v1.3 (HOSL-1.3)](license)** — Defines additional terms regarding the [Core Feature Set](docs/CORE_FEATURES.md).
+
+Please consult both files carefully before redistributing or operating a commercial derivative service.

@@ -95,19 +95,36 @@
   top: 100%;
   right: 0;
   margin-top: 4px;
-  min-width: 200px;
+  min-width: 210px;
   background: var(--bg-menu, #252526);
   border: 1px solid var(--border, #3c3c3c);
   border-radius: var(--radius-md, 6px);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
   padding: 4px 0;
-  z-index: 100;
+  z-index: 1000;
+}
+
+.git-more-menu-floating {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: auto;
+  margin-top: 0;
+  min-width: 216px;
+  z-index: 9500;
+}
+
+.git-submenu {
+  min-width: 204px;
+  z-index: 9510;
 }
 
 .git-menu-item {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   width: 100%;
-  padding: 6px 14px;
+  padding: 5px 12px 5px 8px;
   background: transparent;
   border: none;
   color: var(--text-primary, #cccccc);
@@ -115,11 +132,223 @@
   text-align: left;
   cursor: pointer;
   transition: background 0.1s ease;
+  white-space: nowrap;
 }
 
 .git-menu-item:hover {
   background: var(--bg-hover, #2a2d2e);
   color: #ffffff;
+}
+
+.git-menu-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  font-size: 11px;
+  flex-shrink: 0;
+  color: var(--accent-primary, #4c8bf5);
+}
+
+.git-menu-label {
+  flex: 1;
+}
+
+.git-menu-arrow {
+  margin-left: 12px;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--text-secondary, #9d9d9d);
+}
+
+.git-menu-item:hover .git-menu-arrow {
+  color: #ffffff;
+}
+
+.git-tree-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 12px;
+  font-size: 12px;
+  color: var(--text-secondary, #9d9d9d);
+  list-style: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.git-tree-folder-chevron {
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.git-tree-folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ─── Monaco Editor Git Gutter (Quick Diff) Indicators ───────────────────── */
+
+.monaco-editor .git-gutter-added {
+  border-left: 3px solid #487e02;
+  margin-left: 3px;
+  cursor: pointer;
+}
+
+.monaco-editor .git-gutter-modified {
+  border-left: 3px solid #1b81a8;
+  margin-left: 3px;
+  cursor: pointer;
+}
+
+.monaco-editor .git-gutter-deleted {
+  border-left: 3px solid #f14c4c;
+  margin-left: 3px;
+  height: 12px !important;
+  top: auto !important;
+  bottom: 0;
+  cursor: pointer;
+}
+
+[data-theme="light"] .monaco-editor .git-gutter-added {
+  border-left-color: #2ea043;
+}
+
+[data-theme="light"] .monaco-editor .git-gutter-modified {
+  border-left-color: #0969da;
+}
+
+[data-theme="light"] .monaco-editor .git-gutter-deleted {
+  border-left-color: #cf222e;
+}
+
+/* ─── Inline Quick Diff Peek Widget ──────────────────────────────────────── */
+
+.git-peek-widget {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-panel, #1e1e1e);
+  border-top: 1px solid #1b81a8;
+  border-bottom: 1px solid #1b81a8;
+  box-sizing: border-box;
+  overflow: hidden;
+  z-index: 20;
+  font-family: inherit;
+}
+
+.git-peek-widget.git-peek-added {
+  border-top-color: #487e02;
+  border-bottom-color: #487e02;
+}
+
+.git-peek-widget.git-peek-deleted {
+  border-top-color: #f14c4c;
+  border-bottom-color: #f14c4c;
+}
+
+.git-peek-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  padding: 0 8px 0 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+  flex-shrink: 0;
+}
+
+.git-peek-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.git-peek-filename {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary, #e0e0e0);
+}
+
+.git-peek-meta {
+  font-size: 12px;
+  color: var(--text-secondary, #9d9d9d);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.git-peek-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.git-peek-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-secondary, #b0b0b0);
+  cursor: pointer;
+}
+
+.git-peek-btn:hover {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.1));
+  color: var(--text-primary, #ffffff);
+}
+
+.git-peek-body {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: auto;
+  padding: 4px 0;
+  background: var(--bg-editor, #181818);
+  font-family: "Cascadia Code", "Fira Code", Consolas, monospace;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.git-peek-line {
+  display: flex;
+  align-items: baseline;
+  min-width: max-content;
+  padding-right: 16px;
+}
+
+.git-peek-line-removed {
+  background: rgba(241, 76, 76, 0.16);
+}
+
+.git-peek-ln {
+  display: inline-block;
+  width: 44px;
+  padding-right: 12px;
+  text-align: right;
+  color: var(--text-muted, #6e7681);
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.git-peek-code {
+  white-space: pre;
+  color: var(--text-primary, #d4d4d4);
+}
+
+.git-peek-empty {
+  padding: 4px 12px;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--text-muted, #8c8c8c);
 }
 
 .git-menu-divider {

@@ -18,6 +18,7 @@ import type {
   GitCommitItem,
   GitExecResult,
   GitStatusResult,
+  MarketplaceExtensionDetails,
   MarketplaceExtensionResult,
   OpenPathsPayload,
   ReleaseNotesInfo,
@@ -41,6 +42,35 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('extensions:downloadAndInstall', downloadUrl, fileName) as Promise<string>,
   uninstallExtensionFile: (extensionPath: string, workspacePath?: string) =>
     ipcRenderer.invoke('extensions:uninstall', extensionPath, workspacePath) as Promise<void>,
+  extHostActivate: (vsixPath: string, extensionId: string, workspacePath?: string | null) =>
+    ipcRenderer.invoke('extHost:activate', vsixPath, extensionId, workspacePath) as Promise<{
+      ok: boolean;
+      error?: string;
+      commands?: string[];
+      extensionPath?: string;
+    }>,
+  extHostDeactivate: (extensionId: string) =>
+    ipcRenderer.invoke('extHost:deactivate', extensionId) as Promise<void>,
+  extHostExecuteCommand: (command: string, args?: unknown[]) =>
+    ipcRenderer.invoke('extHost:executeCommand', command, args) as Promise<unknown>,
+  extHostResolveWebviewView: (viewId: string) =>
+    ipcRenderer.invoke('extHost:resolveWebviewView', viewId) as Promise<{
+      viewId: string;
+      html: string;
+    }>,
+  extHostWebviewMessage: (viewId: string, message: unknown) =>
+    ipcRenderer.invoke('extHost:webviewMessage', viewId, message) as Promise<void>,
+  extHostStatus: () =>
+    ipcRenderer.invoke('extHost:status') as Promise<{
+      running: boolean;
+      pid: number | null;
+      activeExtensions: string[];
+    }>,
+  onExtHostEvent: (callback: (payload: { event: string; payload: unknown }) => void) => {
+    const handler = (_e: unknown, payload: { event: string; payload: unknown }) => callback(payload);
+    ipcRenderer.on('extHost:event', handler);
+    return () => ipcRenderer.removeListener('extHost:event', handler);
+  },
 
   saveFile: (defaultPath?: string) => ipcRenderer.invoke('dialog:saveFile', defaultPath),
   readDir: (dirPath, options) => ipcRenderer.invoke('fs:readDir', dirPath, options),
@@ -128,6 +158,8 @@ const api: ElectronAPI = {
   getHomePath: () => ipcRenderer.invoke('path:home') as Promise<string>,
   searchMarketplaceExtensions: (query, limit) =>
     ipcRenderer.invoke('extensions:search', query, limit) as Promise<MarketplaceExtensionResult[]>,
+  getMarketplaceExtensionDetails: (publisher, name, version) =>
+    ipcRenderer.invoke('extensions:details', publisher, name, version) as Promise<MarketplaceExtensionDetails>,
   getWorkspacePath: () => ipcRenderer.invoke('ai:get-workspace-path') as Promise<string | null>,
   setWorkspacePath: (workspacePath) =>
     ipcRenderer.invoke('ai:set-workspace-path', workspacePath ?? null) as Promise<void>,

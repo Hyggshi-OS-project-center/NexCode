@@ -94,9 +94,9 @@ test('rejects a package above the configured download limit', async () => {
       'https://open-vsx.org/package.vsix',
       'package',
       directory,
-      async () => new Response('', { headers: { 'content-length': String(51 * 1024 * 1024) } }),
+      async () => new Response('', { headers: { 'content-length': String(501 * 1024 * 1024) } }),
     ),
-    /50 MB download limit/,
+    /500 MB download limit/,
   );
   assert.deepEqual(await fs.readdir(directory), []);
 });

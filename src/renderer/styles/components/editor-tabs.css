@@ -38,6 +38,10 @@
   white-space: nowrap;
 }
 
+.editor-tab.preview .tab-name {
+  font-style: italic;
+}
+
 .editor-tab .tab-close {
   width: 18px;
   height: 18px;

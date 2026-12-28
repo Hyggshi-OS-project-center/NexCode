@@ -12,6 +12,11 @@ export class StatusBar {
   private elLanguage = document.getElementById('status-language')!;
   private elIndent = document.getElementById('status-indent')!;
   private elTheme = document.getElementById('status-theme')!;
+  private customThemeLabels = new Map<string, string>();
+
+  setCustomThemeLabels(themes: Array<{ id: string; label: string }>): void {
+    this.customThemeLabels = new Map(themes.map((t) => [t.id, t.label]));
+  }
 
   setBranch(branch: string | null, isRepo = false): void {
     if (!isRepo || !branch) {
@@ -86,6 +91,8 @@ export class StatusBar {
   }
 
   private themeLabel(theme: AppTheme): string {
+    const custom = this.customThemeLabels.get(theme);
+    if (custom) return custom;
     switch (theme) {
       case 'dark':
         return 'Dark';

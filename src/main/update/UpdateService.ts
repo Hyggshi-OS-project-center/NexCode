@@ -85,15 +85,18 @@ export class UpdateService {
   private async doCheckForUpdates(notify: boolean): Promise<UpdateCheckResult> {
     this.emitProgress('checking', 'Checking release...');
     try {
-      let release: GitHubRelease;
+      let release: GitHubRelease | null;
 
       if (this.channel === 'insider') {
         const releases = await this.fetchJson<GitHubRelease[]>(RELEASE_URL_INSIDER);
-        const insider = releases.find((r) => r.prerelease);
-        const stable = releases.find((r) => !r.prerelease);
-        release = insider ?? stable ?? releases[0];
+        release = selectReleaseForChannel(releases, 'insider');
       } else {
-        release = await this.fetchJson<GitHubRelease>(RELEASE_URL_STABLE);
+        const candidate = await this.fetchJson<GitHubRelease>(RELEASE_URL_STABLE);
+        release = selectReleaseForChannel([candidate], 'stable');
+      }
+
+      if (!release) {
+        return { available: false };
       }
 
       const currentVersion = app.getVersion();
@@ -254,23 +257,45 @@ function requestText(url: string): Promise<string> {
   });
 }
 
+export function isInsiderVersion(version: string): boolean {
+  return /-insider(?:[.\-]|$)/i.test(normalizeVersion(version));
+}
+
+export function selectReleaseForChannel(
+  releases: GitHubRelease[],
+  channel: UpdateChannel,
+): GitHubRelease | null {
+  if (channel === 'insider') {
+    return releases.find((r) => r.prerelease || isInsiderVersion(r.tag_name)) ?? null;
+  }
+  return releases.find((r) => !r.prerelease && !isInsiderVersion(r.tag_name)) ?? null;
+}
+
 function normalizeVersion(version: string): string {
   return version.trim().replace(/^v/i, '');
 }
 
-function isVersionGreater(latest: string, current: string): boolean {
-  const latestParts = normalizeVersion(latest)
-    .split('.')
-    .map((part) => Number.parseInt(part, 10) || 0);
-  const currentParts = normalizeVersion(current)
-    .split('.')
-    .map((part) => Number.parseInt(part, 10) || 0);
-  for (let i = 0; i < Math.max(latestParts.length, currentParts.length); i++) {
-    const a = latestParts[i] ?? 0;
-    const b = currentParts[i] ?? 0;
-    if (a > b) return true;
-    if (a < b) return false;
+export function isVersionGreater(latest: string, current: string): boolean {
+  const parse = (raw: string) => {
+    const clean = normalizeVersion(raw);
+    const [corePart, prePart = ''] = clean.split('-', 2);
+    const core = corePart.split('.').map((p) => Number.parseInt(p, 10) || 0);
+    const preMatch = /insider\.(\d+)/i.exec(prePart);
+    const preBuild = preMatch ? Number.parseInt(preMatch[1], 10) || 0 : 0;
+    return { core, isPre: prePart.length > 0, preBuild };
+  };
+
+  const a = parse(latest);
+  const b = parse(current);
+  for (let i = 0; i < Math.max(a.core.length, b.core.length); i++) {
+    const av = a.core[i] ?? 0;
+    const bv = b.core[i] ?? 0;
+    if (av > bv) return true;
+    if (av < bv) return false;
   }
+  // Same core version: stable > prerelease; newer insider build > older insider build.
+  if (a.isPre !== b.isPre) return !a.isPre;
+  if (a.isPre && b.isPre) return a.preBuild > b.preBuild;
   return false;
 }
 

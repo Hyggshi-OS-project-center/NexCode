@@ -1,6 +1,12 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { UpdateService, selectUpdateAsset } = require('../dist/main/update/UpdateService.js');
+const {
+  UpdateService,
+  isInsiderVersion,
+  isVersionGreater,
+  selectReleaseForChannel,
+  selectUpdateAsset,
+} = require('../dist/main/update/UpdateService.js');
 
 const SAMPLE_ASSETS = [
   {
@@ -51,4 +57,37 @@ test('UpdateService disables auto-update checks and downloads on Linux', async (
     () => service.downloadAndInstall(),
     /disabled on Linux.*sudo apt update && sudo apt upgrade/i,
   );
+});
+
+test('selectReleaseForChannel strictly separates Stable and Insider channels', () => {
+  const releases = [
+    { tag_name: 'v4.4.0-insider.20261228', prerelease: true, assets: [] },
+    { tag_name: 'v4.3.1', prerelease: false, assets: [] },
+  ];
+
+  assert.equal(selectReleaseForChannel(releases, 'stable')?.tag_name, 'v4.3.1');
+  assert.equal(selectReleaseForChannel(releases, 'insider')?.tag_name, 'v4.4.0-insider.20261228');
+
+  // Stable must never pick a prerelease or -insider tag.
+  assert.equal(
+    selectReleaseForChannel([{ tag_name: 'v4.4.0-insider.20261228', prerelease: false, assets: [] }], 'stable'),
+    null,
+  );
+  // Insider must never fall back to a Stable release.
+  assert.equal(
+    selectReleaseForChannel([{ tag_name: 'v4.3.1', prerelease: false, assets: [] }], 'insider'),
+    null,
+  );
+});
+
+test('isInsiderVersion and isVersionGreater handle Insider build numbers correctly', () => {
+  assert.equal(isInsiderVersion('4.4.0-insider.20261228'), true);
+  assert.equal(isInsiderVersion('v4.4.0-insider.20261228'), true);
+  assert.equal(isInsiderVersion('4.3.1'), false);
+
+  assert.equal(isVersionGreater('4.4.0-insider.20261229', '4.4.0-insider.20261228'), true);
+  assert.equal(isVersionGreater('4.4.0-insider.20261228', '4.4.0-insider.20261229'), false);
+  assert.equal(isVersionGreater('4.4.0', '4.4.0-insider.20261228'), true);
+  assert.equal(isVersionGreater('4.4.0-insider.20261228', '4.4.0'), false);
+  assert.equal(isVersionGreater('4.4.0-insider.20261228', '4.3.1'), true);
 });

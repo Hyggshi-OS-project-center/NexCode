@@ -1,0 +1,167 @@
+name: Insider CI & Build
+
+on:
+  push:
+    branches: [Insider, insider]
+  pull_request:
+    branches: [Insider, insider]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compute-version:
+    name: Compute Insider Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute YYYYMMDD Insider version
+        id: ver
+        shell: bash
+        run: |
+          base_version=$(node -p "require('./package.json').version.split('-')[0]")
+          IFS='.' read -r major minor patch <<< "$base_version"
+          next_minor=$((minor + 1))
+          stamp=$(date -u +%Y%m%d)
+          insider_version="${major}.${next_minor}.0-insider.${stamp}"
+          echo "version=${insider_version}" >> "$GITHUB_OUTPUT"
+          echo "Insider build version: ${insider_version}"
+
+  test:
+    name: Typecheck & Extension Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run test suite (including Extension Host & VSIX)
+        run: npm test
+
+  build-linux:
+    name: Build Insider Linux
+    needs: [compute-version, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev \
+            libnotify-dev \
+            libnss3 \
+            libxss1 \
+            libxtst6 \
+            xauth \
+            xvfb \
+            libgbm-dev \
+            libasound2-dev \
+            rpm \
+            ruby \
+            ruby-dev \
+            build-essential
+          sudo gem install --no-document fpm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply Insider version (workspace only)
+        run: npm version --no-git-tag-version "${{ needs.compute-version.outputs.version }}"
+
+      - name: Build NexCode IDE
+        run: npm run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: Package Linux x64 (AppImage & deb)
+        run: |
+          npx electron-builder --linux --x64 \
+            --publish never \
+            --config.npmRebuild=false \
+            --config.linux.target=AppImage \
+            --config.linux.artifactName='NexCode.IDE-${version}-x64.AppImage'
+          npx electron-builder --linux --x64 \
+            --publish never \
+            --config.npmRebuild=false \
+            --config.linux.target=deb \
+            --config.linux.artifactName='nexcode-ide-${version}-x64.deb'
+        env:
+          USE_SYSTEM_FPM: "true"
+
+      - name: Upload Insider Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NexCode-IDE-Insider-Linux-${{ needs.compute-version.outputs.version }}
+          path: |
+            dist/pack-out/*.AppImage
+            dist/pack-out/*.deb
+          retention-days: 7
+
+  build-windows:
+    name: Build Insider Windows
+    needs: [compute-version, test]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm install --no-save --os=win32 --cpu=x64 sharp@0.33.5
+
+      - name: Apply Insider version (workspace only)
+        run: npm version --no-git-tag-version "${{ needs.compute-version.outputs.version }}"
+
+      - name: Build NexCode IDE
+        run: npm run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: Package Windows x64 (NSIS & Portable)
+        shell: bash
+        run: |
+          npx electron-builder --win --x64 \
+            --publish never \
+            --config.npmRebuild=false \
+            --config.nsis.artifactName='NexCode.IDE-${version}-Setup-x64.${ext}' \
+            --config.portable.artifactName='NexCode.IDE-${version}-portable-x64.${ext}'
+
+      - name: Upload Insider Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NexCode-IDE-Insider-Windows-${{ needs.compute-version.outputs.version }}
+          path: |
+            dist/pack-out/*.exe
+          retention-days: 7

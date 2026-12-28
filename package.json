@@ -1,7 +1,7 @@
 {
   "name": "NexCode-ide",
   "productName": "NexCode IDE",
-  "version": "4.3.0",
+  "version": "4.3.1",
   "description": "NexCode IDE — desktop code editor",
   "main": "dist/main/main.js",
   "author": {
@@ -49,7 +49,8 @@
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit"
   },
   "dependencies": {
-    "electron-updater": "^6.8.3"
+    "electron-updater": "^6.8.3",
+    "fflate": "^0.8.3"
   },
   "optionalDependencies": {
     "node-pty": "^1.1.0"
@@ -69,7 +70,6 @@
     "decode-ico": "^0.4.1",
     "electron": "43.8.7",
     "electron-builder": "^25.1.8",
-    "fflate": "^0.8.3",
     "monaco-editor": "^0.55.1",
     "pdfjs-dist": "^4.0.269",
     "rcedit": "^5.0.2",
@@ -192,6 +192,7 @@
     "deb": {
       "compression": "xz",
       "packageCategory": "devel",
+      "afterInstall": "scripts/linux-after-install.sh",
       "artifactName": "nexcode-ide-${version}-${arch}.${ext}",
       "fpm": [
         "--name",

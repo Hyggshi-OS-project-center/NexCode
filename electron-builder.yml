@@ -87,6 +87,7 @@ linux:
 
 deb:
   packageCategory: devel
+  afterInstall: scripts/linux-after-install.sh
   depends:
     - libgtk-3-0
     - libnotify4
@@ -94,6 +95,9 @@ deb:
     - libxss1
     - libxtst6
     - libasound2
+
+rpm:
+  afterInstall: scripts/linux-after-install.sh
 
 fileAssociations:
   - ext: js

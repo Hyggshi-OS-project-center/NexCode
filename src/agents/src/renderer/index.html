@@ -125,6 +125,22 @@
                     <span id="provider-status" class="provider-status"><span class="status-dot status-idle"></span><span>Idle</span></span>
                 </div>
             </div>
+
+            <section id="agent-terminal" class="agent-terminal hidden" aria-label="Agent Terminal">
+                <div class="agent-terminal-header">
+                    <span class="agent-terminal-title">Terminal</span>
+                    <span class="agent-terminal-cwd" id="agent-terminal-cwd"></span>
+                    <div class="agent-terminal-actions">
+                        <button type="button" class="agent-terminal-btn" id="btn-terminal-clear" title="Clear output">Clear</button>
+                        <button type="button" class="agent-terminal-btn" id="btn-terminal-close" title="Close terminal">×</button>
+                    </div>
+                </div>
+                <pre id="agent-terminal-output" class="agent-terminal-output">Ready. Type a command below (e.g. git status, npm run typecheck, ls) and press Enter.</pre>
+                <div class="agent-terminal-input-row">
+                    <span class="agent-terminal-prompt">$</span>
+                    <input type="text" id="agent-terminal-input" class="agent-terminal-input" placeholder="Enter command..." autocomplete="off" spellcheck="false">
+                </div>
+            </section>
         </main>
 
         <aside id="inspector-panel" class="inspector-panel">
@@ -139,6 +155,7 @@
                 </svg>
                 <p>Folders and files will appear here.</p>
             </div>
+            <div id="workspace-file-list" class="workspace-file-list hidden"></div>
             <div id="action-log-bar" class="action-log-bar">
                 <button class="action-log-toggle" id="btn-toggle-actions">
                     <span>Action Log</span>
@@ -163,7 +180,14 @@
                     <label class="setting-label">AI Provider</label>
                     <select id="setting-provider" class="setting-select">
                         <option value="gemini">Google Gemini</option>
+                        <option value="claude">Anthropic Claude</option>
                         <option value="openrouter">OpenRouter</option>
+                        <option value="local">Local AI (Ollama / LM Studio)</option>
+                        <option value="openai">OpenAI</option>
+                        <option value="deepseek">DeepSeek</option>
+                        <option value="groq">Groq</option>
+                        <option value="nvidia">NVIDIA NIM</option>
+                        <option value="pollinations">Pollinations AI</option>
                     </select>
                 </div>
                 <div class="setting-group" id="group-gemini-key">
@@ -176,9 +200,17 @@
                     <select id="setting-gemini-model" class="setting-select">
                         <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
                         <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
-                        <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
-                        <option value="gemini-2.0-flash-lite">Gemini 2.0 Flash Lite</option>
+                        <option value="gemini-3-flash-preview">Gemini 3 Flash Preview</option>
+                        <option value="gemini-3-pro-preview">Gemini 3 Pro Preview</option>
                     </select>
+                </div>
+                <div class="setting-group hidden" id="group-claude-key">
+                    <label class="setting-label">Claude API Key</label>
+                    <input type="password" id="setting-claude-key" class="setting-input" placeholder="Enter your Anthropic Claude API key">
+                </div>
+                <div class="setting-group hidden" id="group-claude-model">
+                    <label class="setting-label">Claude Model</label>
+                    <input type="text" id="setting-claude-model" class="setting-input" placeholder="e.g., claude-sonnet-4-5">
                 </div>
                 <div class="setting-group hidden" id="group-openrouter-key">
                     <label class="setting-label">OpenRouter API Key</label>
@@ -188,6 +220,35 @@
                 <div class="setting-group hidden" id="group-openrouter-model">
                     <label class="setting-label">OpenRouter Model</label>
                     <input type="text" id="setting-openrouter-model" class="setting-input" placeholder="e.g., openai/gpt-4o-mini">
+                </div>
+                <div class="setting-group hidden" id="group-local-url">
+                    <label class="setting-label">Local AI Base URL</label>
+                    <input type="text" id="setting-local-url" class="setting-input" placeholder="http://localhost:11434/v1">
+                </div>
+                <div class="setting-group hidden" id="group-local-model">
+                    <label class="setting-label">Local AI Model</label>
+                    <input type="text" id="setting-local-model" class="setting-input" placeholder="Leave empty for auto-detect">
+                </div>
+                <div class="setting-group hidden" id="group-compatible-key">
+                    <label class="setting-label" id="label-compatible-key">API Key</label>
+                    <input type="password" id="setting-compatible-key" class="setting-input" placeholder="Optional for Pollinations AI">
+                </div>
+                <div class="setting-group hidden" id="group-compatible-url">
+                    <label class="setting-label">Base URL</label>
+                    <input type="text" id="setting-compatible-url" class="setting-input" placeholder="https://...">
+                </div>
+                <div class="setting-group hidden" id="group-compatible-model">
+                    <label class="setting-label">Model</label>
+                    <input type="text" id="setting-compatible-model" class="setting-input" placeholder="Model ID">
+                </div>
+                <div class="setting-group">
+                    <label class="setting-label">Thinking Level</label>
+                    <select id="setting-thinking-level" class="setting-select">
+                        <option value="off">Off</option>
+                        <option value="low">Low</option>
+                        <option value="medium" selected>Medium</option>
+                        <option value="high">High</option>
+                    </select>
                 </div>
                 <div class="setting-group">
                     <label class="setting-label">Max Turns per Request</label>

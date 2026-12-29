@@ -1,0 +1,223 @@
+/* Jupyter Notebook (.ipynb) viewer */
+.notebook-viewer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-editor, #1e1e2e);
+  color: var(--text-primary, #cdd6f4);
+  overflow: hidden;
+}
+
+.notebook-viewer.hidden {
+  display: none;
+}
+
+.notebook-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--bg-panel, rgba(255, 255, 255, 0.03));
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  flex-shrink: 0;
+}
+
+.notebook-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.notebook-toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.notebook-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(243, 139, 168, 0.16);
+  color: #f38ba8;
+  flex-shrink: 0;
+}
+
+.notebook-title {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.notebook-meta {
+  font-size: 12px;
+  color: var(--text-secondary, rgba(255, 255, 255, 0.55));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notebook-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary, #cdd6f4);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.notebook-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.notebook-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 32px 48px;
+}
+
+.notebook-cells {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.notebook-cell-markdown {
+  padding: 8px 16px;
+  border-left: 3px solid var(--accent, #89b4fa);
+  line-height: 1.65;
+}
+
+.notebook-cell-markdown h1,
+.notebook-cell-markdown h2,
+.notebook-cell-markdown h3 {
+  margin-top: 8px;
+}
+
+.notebook-cell-code,
+.notebook-cell-raw {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+}
+
+.notebook-code-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.06));
+  font-size: 11px;
+}
+
+.notebook-exec-count {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--accent, #89b4fa);
+  font-weight: 600;
+}
+
+.notebook-cell-lang {
+  color: var(--text-secondary, rgba(255, 255, 255, 0.5));
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.notebook-copy-btn {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary, rgba(255, 255, 255, 0.7));
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.notebook-copy-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.notebook-code-source {
+  margin: 0;
+  padding: 12px 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.notebook-outputs {
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+  padding: 10px 14px;
+  background: rgba(0, 0, 0, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notebook-output-stream {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #cdd6f4;
+}
+
+.notebook-output-stream.is-stderr {
+  color: #fab387;
+}
+
+.notebook-output-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(243, 139, 168, 0.1);
+  border: 1px solid rgba(243, 139, 168, 0.3);
+  color: #f38ba8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.notebook-output-image {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.notebook-error-banner {
+  padding: 16px;
+  border-radius: 8px;
+  border: 1px solid rgba(243, 139, 168, 0.35);
+  background: rgba(243, 139, 168, 0.08);
+  color: #f38ba8;
+}
+
+.notebook-empty {
+  padding: 40px;
+  text-align: center;
+  color: var(--text-secondary, rgba(255, 255, 255, 0.5));
+}

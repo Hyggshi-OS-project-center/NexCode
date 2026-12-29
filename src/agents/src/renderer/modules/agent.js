@@ -17,6 +17,16 @@
 // =============================================================================
 // State
 // =============================================================================
+const COMPATIBLE_PROVIDERS = new Set(['openai', 'deepseek', 'groq', 'nvidia', 'pollinations', 'custom']);
+const COMPATIBLE_DEFAULTS = {
+    openai: { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
+    deepseek: { apiKey: '', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash' },
+    groq: { apiKey: '', baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-20b' },
+    nvidia: { apiKey: '', baseUrl: 'https://integrate.api.nvidia.com/v1', model: 'deepseek-ai/deepseek-v4-flash' },
+    pollinations: { apiKey: '', baseUrl: 'https://text.pollinations.ai/openai', model: 'openai' },
+    custom: { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: '' },
+};
+
 const state = {
     sessions: [],
     currentSessionId: null,
@@ -29,13 +39,20 @@ const state = {
     attachments: [],
     isLoading: false,
     abortController: null,
+    activeRequestId: null,
     settings: {
         provider: 'gemini',
         geminiApiKey: '',
         geminiModel: 'gemini-2.5-flash',
+        claudeApiKey: '',
+        claudeModel: 'claude-sonnet-4-5',
         openRouterApiKey: '',
         openRouterModel: 'openai/gpt-4o-mini',
-        maxTurns: 10,
+        localAiBaseUrl: 'http://localhost:11434/v1',
+        localAiModel: '',
+        compatibleAiProviders: { ...COMPATIBLE_DEFAULTS },
+        thinkingLevel: 'medium',
+        maxTurns: 25,
     },
     editorContext: null,
     workspacePath: null,
@@ -61,14 +78,30 @@ const dom = {
     providerSelect: $('setting-provider'),
     geminiKey: $('setting-gemini-key'),
     geminiModel: $('setting-gemini-model'),
+    claudeKey: $('setting-claude-key'),
+    claudeModel: $('setting-claude-model'),
     openrouterKey: $('setting-openrouter-key'),
     openrouterModel: $('setting-openrouter-model'),
+    localUrl: $('setting-local-url'),
+    localModel: $('setting-local-model'),
+    compatibleKey: $('setting-compatible-key'),
+    compatibleUrl: $('setting-compatible-url'),
+    compatibleModel: $('setting-compatible-model'),
+    compatibleKeyLabel: $('label-compatible-key'),
+    thinkingLevel: $('setting-thinking-level'),
     toggleGeminiVis: $('toggle-gemini-vis'),
     toggleOpenrouterVis: $('toggle-openrouter-vis'),
     groupGeminiKey: $('group-gemini-key'),
     groupGeminiModel: $('group-gemini-model'),
+    groupClaudeKey: $('group-claude-key'),
+    groupClaudeModel: $('group-claude-model'),
     groupOpenrouterKey: $('group-openrouter-key'),
     groupOpenrouterModel: $('group-openrouter-model'),
+    groupLocalUrl: $('group-local-url'),
+    groupLocalModel: $('group-local-model'),
+    groupCompatibleKey: $('group-compatible-key'),
+    groupCompatibleUrl: $('group-compatible-url'),
+    groupCompatibleModel: $('group-compatible-model'),
     maxTurns: $('setting-max-turns'),
     sessionList: $('session-list'),
     providerName: $('provider-name'),
@@ -114,7 +147,14 @@ const dom = {
     tabChanges: $('tab-changes'),
     tabFiles: $('tab-files'),
     filesEmpty: $('files-empty'),
+    workspaceFileList: $('workspace-file-list'),
     actionLogBar: $('action-log-bar'),
+    terminalPanel: $('agent-terminal'),
+    terminalOutput: $('agent-terminal-output'),
+    terminalInput: $('agent-terminal-input'),
+    terminalCwd: $('agent-terminal-cwd'),
+    terminalClear: $('btn-terminal-clear'),
+    terminalClose: $('btn-terminal-close'),
 };
 
 function getElectronAPI() {
@@ -201,6 +241,40 @@ function updateWorkspaceUi() {
     }
 }
 
+async function refreshWorkspaceFiles() {
+    const api = getElectronAPI();
+    if (!dom.workspaceFileList || !dom.filesEmpty) return;
+    if (!state.workspacePath || !api?.listWorkspaceFiles) {
+        dom.workspaceFileList.classList.add('hidden');
+        dom.filesEmpty.classList.remove('hidden');
+        return;
+    }
+    try {
+        const result = await api.listWorkspaceFiles(state.workspacePath);
+        const files = result?.files || [];
+        if (files.length === 0) {
+            dom.workspaceFileList.classList.add('hidden');
+            dom.filesEmpty.classList.remove('hidden');
+            return;
+        }
+        dom.workspaceFileList.innerHTML = '';
+        for (const relPath of files.slice(0, 300)) {
+            const row = document.createElement('div');
+            row.className = 'workspace-file-item';
+            row.textContent = relPath;
+            row.title = relPath;
+            dom.workspaceFileList.appendChild(row);
+        }
+        if (dom.tabFiles?.classList.contains('active')) {
+            dom.filesEmpty.classList.add('hidden');
+            dom.workspaceFileList.classList.remove('hidden');
+        }
+    } catch {
+        dom.workspaceFileList.classList.add('hidden');
+        dom.filesEmpty.classList.remove('hidden');
+    }
+}
+
 async function refreshWorkspaceContext() {
     const api = getElectronAPI();
     if (!api?.getWorkspacePath) {
@@ -210,6 +284,7 @@ async function refreshWorkspaceContext() {
     try {
         state.workspacePath = await api.getWorkspacePath();
         updateWorkspaceUi();
+        void refreshWorkspaceFiles();
         return state.workspacePath;
     } catch (error) {
         showToast(`Workspace context error: ${error.message || error}`);
@@ -235,6 +310,7 @@ async function selectWorkspaceFolder() {
         }
     }
     updateWorkspaceUi();
+    void refreshWorkspaceFiles();
     showToast(`Workspace selected: ${folder}`);
     return folder;
 }
@@ -258,10 +334,18 @@ function setInspectorTab(tab) {
     const showingChanges = tab === 'changes';
     dom.tabChanges?.classList.toggle('active', showingChanges);
     dom.tabFiles?.classList.toggle('active', !showingChanges);
+    const hasFiles = Boolean(dom.workspaceFileList && dom.workspaceFileList.children.length > 0);
+    if (dom.workspaceFileList) {
+        dom.workspaceFileList.classList.toggle('hidden', showingChanges || !hasFiles);
+    }
     if (dom.filesEmpty) {
-        dom.filesEmpty.querySelector('p').textContent = showingChanges
-            ? 'Code changes and action results will appear here.'
-            : 'Folders and files will appear here.';
+        dom.filesEmpty.classList.toggle('hidden', !showingChanges && hasFiles);
+        const p = dom.filesEmpty.querySelector('p');
+        if (p) {
+            p.textContent = showingChanges
+                ? 'Code changes and action results will appear here.'
+                : 'Folders and files will appear here.';
+        }
     }
     openActionLog(showingChanges);
 }
@@ -368,8 +452,8 @@ function renderWelcomeScreen() {
 }
 
 function addMessage(role, text, options = {}) {
-    if (!isElement(dom.messages) || !dom.messageTemplate) return;
-    const { actions, timestamp = new Date(), isTyping } = options;
+    if (!isElement(dom.messages) || !dom.messageTemplate) return null;
+    const { actions, timestamp = new Date(), reasoning } = options;
 
     // Remove typing indicator if present
     removeTypingIndicator();
@@ -409,23 +493,20 @@ function addMessage(role, text, options = {}) {
         timeEl.textContent = formatTime(timestamp);
     }
 
+    let currentText = text || '';
     if (role === 'agent') {
-        body.innerHTML = renderMarkdown(text);
+        body.innerHTML = renderAgentMessageHtml(currentText, reasoning, actions);
     } else {
-        body.textContent = text;
+        body.textContent = currentText;
     }
 
     // Copy handler
     copyBtn?.addEventListener('click', () => {
-        const textToCopy = role === 'agent' ? text : body.textContent;
+        const textToCopy = role === 'agent' ? (body.dataset.rawText || currentText) : body.textContent;
         navigator.clipboard.writeText(textToCopy).then(() => {
             showToast('Copied to clipboard');
         });
     });
-
-    messageEl.appendChild(template.querySelector('.message-avatar'));
-    messageEl.appendChild(template.querySelector('.message-content'));
-    messageEl.appendChild(template.querySelector('.message-actions'));
 
     dom.messages.appendChild(messageEl);
     scrollToBottom();
@@ -434,6 +515,30 @@ function addMessage(role, text, options = {}) {
     if (actions && actions.length > 0) {
         actions.forEach((action) => addAction(action));
     }
+
+    return { messageEl, body };
+}
+
+function renderAgentMessageHtml(text, reasoning, actions) {
+    const parts = [];
+    if (reasoning && reasoning.trim()) {
+        parts.push(
+            `<details class="reasoning-block"><summary>Thinking</summary><div class="reasoning-content">${escapeHtml(reasoning.trim())}</div></details>`,
+        );
+    }
+    if (text) {
+        parts.push(renderMarkdown(text));
+    }
+    if (Array.isArray(actions)) {
+        for (const action of actions) {
+            if (action.type === 'generate_image' && action.imageDataUrl && String(action.imageDataUrl).startsWith('data:image/')) {
+                parts.push(
+                    `<div class="generated-image-preview"><img src="${escapeHtml(action.imageDataUrl)}" alt="${escapeHtml(action.imagePrompt || 'Generated image')}"></div>`,
+                );
+            }
+        }
+    }
+    return parts.join('');
 }
 
 function addTypingIndicator() {
@@ -562,6 +667,47 @@ function scrollToBottom() {
 // =============================================================================
 // Session Management
 // =============================================================================
+const SESSIONS_STORAGE_KEY = 'nexcode-agent-sessions';
+
+function persistSessions() {
+    try {
+        const trimmed = state.sessions.slice(-20).map((session) => ({
+            ...session,
+            messages: (session.messages || []).slice(-40).map((msg) => ({
+                role: msg.role,
+                text: msg.text,
+                reasoning: msg.reasoning,
+                timestamp: msg.timestamp,
+                actions: Array.isArray(msg.actions)
+                    ? msg.actions.map((a) => ({ type: a.type, path: a.path, command: a.command, label: a.label }))
+                    : undefined,
+            })),
+        }));
+        localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(trimmed));
+    } catch {
+        // Ignore quota / storage errors
+    }
+}
+
+function restoreSessions() {
+    try {
+        const raw = localStorage.getItem(SESSIONS_STORAGE_KEY);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed) || parsed.length === 0) return false;
+        state.sessions = parsed.map((s) => ({
+            id: s.id || generateId(),
+            title: s.title || 'Session',
+            messages: Array.isArray(s.messages) ? s.messages : [],
+            createdAt: s.createdAt ? new Date(s.createdAt) : new Date(),
+            updatedAt: s.updatedAt ? new Date(s.updatedAt) : new Date(),
+        }));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 function createSession(title) {
     const session = {
         id: generateId(),
@@ -571,6 +717,7 @@ function createSession(title) {
         updatedAt: new Date(),
     };
     state.sessions.push(session);
+    persistSessions();
     renderSessionList();
     switchSession(session.id);
     return session;
@@ -599,6 +746,7 @@ function switchSession(sessionId, options = {}) {
         session.messages.forEach((msg) => {
             addMessage(msg.role, msg.text, {
                 actions: msg.actions,
+                reasoning: msg.reasoning,
                 timestamp: new Date(msg.timestamp),
             });
         });
@@ -625,6 +773,7 @@ function deleteSession(sessionId) {
     state.sessions.splice(index, 1);
     state.sessionHistory = state.sessionHistory.filter((id) => id !== sessionId);
     state.sessionHistoryIndex = Math.min(state.sessionHistoryIndex, state.sessionHistory.length - 1);
+    persistSessions();
 
     if (state.sessions.length === 0) {
         createSession();
@@ -693,33 +842,102 @@ function toggleSettings() {
         if (dom.providerSelect) dom.providerSelect.value = state.settings.provider;
         if (dom.geminiKey) dom.geminiKey.value = state.settings.geminiApiKey;
         if (dom.geminiModel) dom.geminiModel.value = state.settings.geminiModel;
+        if (dom.claudeKey) dom.claudeKey.value = state.settings.claudeApiKey || '';
+        if (dom.claudeModel) dom.claudeModel.value = state.settings.claudeModel || '';
         if (dom.openrouterKey) dom.openrouterKey.value = state.settings.openRouterApiKey;
         if (dom.openrouterModel) dom.openrouterModel.value = state.settings.openRouterModel;
+        if (dom.localUrl) dom.localUrl.value = state.settings.localAiBaseUrl || 'http://localhost:11434/v1';
+        if (dom.localModel) dom.localModel.value = state.settings.localAiModel || '';
+        populateCompatibleFields(state.settings.provider);
+        if (dom.thinkingLevel) dom.thinkingLevel.value = state.settings.thinkingLevel || 'medium';
         if (dom.maxTurns) dom.maxTurns.value = state.settings.maxTurns;
         updateProviderFields();
     }
 }
 
-function updateProviderFields() {
-    if (!dom.providerSelect || !dom.groupGeminiKey || !dom.groupGeminiModel || !dom.groupOpenrouterKey || !dom.groupOpenrouterModel) return;
-    const provider = dom.providerSelect.value;
-    const isGemini = provider === 'gemini';
-    dom.groupGeminiKey.classList.toggle('hidden', !isGemini);
-    dom.groupGeminiModel.classList.toggle('hidden', !isGemini);
-    dom.groupOpenrouterKey.classList.toggle('hidden', isGemini);
-    dom.groupOpenrouterModel.classList.toggle('hidden', isGemini);
+function populateCompatibleFields(provider) {
+    if (!COMPATIBLE_PROVIDERS.has(provider)) return;
+    const defaults = COMPATIBLE_DEFAULTS[provider] || COMPATIBLE_DEFAULTS.custom;
+    const current = state.settings.compatibleAiProviders?.[provider] || defaults;
+    if (dom.compatibleKey) {
+        dom.compatibleKey.value = current.apiKey || '';
+        dom.compatibleKey.placeholder = provider === 'pollinations' ? 'Optional for Pollinations AI' : 'Enter API key';
+    }
+    if (dom.compatibleUrl) dom.compatibleUrl.value = current.baseUrl || defaults.baseUrl;
+    if (dom.compatibleModel) dom.compatibleModel.value = current.model || defaults.model;
+    if (dom.compatibleKeyLabel) {
+        dom.compatibleKeyLabel.textContent = provider === 'pollinations' ? 'API Key (Optional)' : 'API Key';
+    }
 }
 
-function saveSettings() {
-    if (!dom.providerSelect || !dom.geminiKey || !dom.geminiModel || !dom.openrouterKey || !dom.openrouterModel || !dom.maxTurns || !isElement(dom.settingsOverlay)) return;
-    state.settings.provider = dom.providerSelect.value;
-    state.settings.geminiApiKey = dom.geminiKey.value.trim();
-    state.settings.geminiModel = dom.geminiModel.value;
-    state.settings.openRouterApiKey = dom.openrouterKey.value.trim();
-    state.settings.openRouterModel = dom.openrouterModel.value.trim();
-    state.settings.maxTurns = parseInt(dom.maxTurns.value, 10) || 10;
+function updateProviderFields() {
+    if (!dom.providerSelect) return;
+    const provider = dom.providerSelect.value;
+    const isCompatible = COMPATIBLE_PROVIDERS.has(provider);
+    dom.groupGeminiKey?.classList.toggle('hidden', provider !== 'gemini');
+    dom.groupGeminiModel?.classList.toggle('hidden', provider !== 'gemini');
+    dom.groupClaudeKey?.classList.toggle('hidden', provider !== 'claude');
+    dom.groupClaudeModel?.classList.toggle('hidden', provider !== 'claude');
+    dom.groupOpenrouterKey?.classList.toggle('hidden', provider !== 'openrouter');
+    dom.groupOpenrouterModel?.classList.toggle('hidden', provider !== 'openrouter');
+    dom.groupLocalUrl?.classList.toggle('hidden', provider !== 'local');
+    dom.groupLocalModel?.classList.toggle('hidden', provider !== 'local');
+    dom.groupCompatibleKey?.classList.toggle('hidden', !isCompatible);
+    dom.groupCompatibleUrl?.classList.toggle('hidden', !isCompatible);
+    dom.groupCompatibleModel?.classList.toggle('hidden', !isCompatible);
+    if (isCompatible) populateCompatibleFields(provider);
+}
 
-    // Save to localStorage for persistence
+async function saveSettings() {
+    if (!dom.providerSelect || !isElement(dom.settingsOverlay)) return;
+    const provider = dom.providerSelect.value;
+    state.settings.provider = provider;
+    if (dom.geminiKey) state.settings.geminiApiKey = dom.geminiKey.value.trim();
+    if (dom.geminiModel) state.settings.geminiModel = dom.geminiModel.value;
+    if (dom.claudeKey) state.settings.claudeApiKey = dom.claudeKey.value.trim();
+    if (dom.claudeModel) state.settings.claudeModel = dom.claudeModel.value.trim();
+    if (dom.openrouterKey) state.settings.openRouterApiKey = dom.openrouterKey.value.trim();
+    if (dom.openrouterModel) state.settings.openRouterModel = dom.openrouterModel.value.trim();
+    if (dom.localUrl) state.settings.localAiBaseUrl = dom.localUrl.value.trim();
+    if (dom.localModel) state.settings.localAiModel = dom.localModel.value.trim();
+    if (COMPATIBLE_PROVIDERS.has(provider)) {
+        const defaults = COMPATIBLE_DEFAULTS[provider] || COMPATIBLE_DEFAULTS.custom;
+        state.settings.compatibleAiProviders = {
+            ...COMPATIBLE_DEFAULTS,
+            ...(state.settings.compatibleAiProviders || {}),
+            [provider]: {
+                apiKey: dom.compatibleKey ? dom.compatibleKey.value.trim() : '',
+                baseUrl: (dom.compatibleUrl ? dom.compatibleUrl.value.trim() : '') || defaults.baseUrl,
+                model: (dom.compatibleModel ? dom.compatibleModel.value.trim() : '') || defaults.model,
+            },
+        };
+    }
+    if (dom.thinkingLevel) state.settings.thinkingLevel = dom.thinkingLevel.value;
+    if (dom.maxTurns) state.settings.maxTurns = parseInt(dom.maxTurns.value, 10) || 25;
+
+    // Persist to main IDE settings store so backend AI dispatcher uses the exact same config
+    const api = getElectronAPI();
+    if (api?.setSettings) {
+        try {
+            await api.setSettings({
+                aiProvider: state.settings.provider,
+                geminiApiKey: state.settings.geminiApiKey,
+                geminiModel: state.settings.geminiModel,
+                claudeApiKey: state.settings.claudeApiKey,
+                claudeModel: state.settings.claudeModel,
+                openRouterApiKey: state.settings.openRouterApiKey,
+                openRouterModel: state.settings.openRouterModel,
+                localAiBaseUrl: state.settings.localAiBaseUrl,
+                localAiModel: state.settings.localAiModel,
+                compatibleAiProviders: state.settings.compatibleAiProviders,
+                thinkingLevel: state.settings.thinkingLevel,
+            });
+        } catch (err) {
+            showToast(`Failed to sync settings: ${err.message || err}`);
+        }
+    }
+
+    // Save locally as fallback
     try {
         localStorage.setItem('nexcode-agent-settings', JSON.stringify(state.settings));
     } catch (e) {
@@ -732,27 +950,37 @@ function saveSettings() {
 }
 
 function resetSettings() {
-    if (!dom.providerSelect || !dom.geminiKey || !dom.geminiModel || !dom.openrouterKey || !dom.openrouterModel || !dom.maxTurns) return;
     state.settings = {
         provider: 'gemini',
         geminiApiKey: '',
         geminiModel: 'gemini-2.5-flash',
+        claudeApiKey: '',
+        claudeModel: 'claude-sonnet-4-5',
         openRouterApiKey: '',
         openRouterModel: 'openai/gpt-4o-mini',
-        maxTurns: 10,
+        localAiBaseUrl: 'http://localhost:11434/v1',
+        localAiModel: '',
+        compatibleAiProviders: { ...COMPATIBLE_DEFAULTS },
+        thinkingLevel: 'medium',
+        maxTurns: 25,
     };
-    dom.providerSelect.value = 'gemini';
-    dom.geminiKey.value = '';
-    dom.geminiModel.value = 'gemini-2.5-flash';
-    dom.openrouterKey.value = '';
-    dom.openrouterModel.value = 'openai/gpt-4o-mini';
-    dom.maxTurns.value = '10';
+    if (dom.providerSelect) dom.providerSelect.value = 'gemini';
+    if (dom.geminiKey) dom.geminiKey.value = '';
+    if (dom.geminiModel) dom.geminiModel.value = 'gemini-2.5-flash';
+    if (dom.claudeKey) dom.claudeKey.value = '';
+    if (dom.claudeModel) dom.claudeModel.value = 'claude-sonnet-4-5';
+    if (dom.openrouterKey) dom.openrouterKey.value = '';
+    if (dom.openrouterModel) dom.openrouterModel.value = 'openai/gpt-4o-mini';
+    if (dom.localUrl) dom.localUrl.value = 'http://localhost:11434/v1';
+    if (dom.localModel) dom.localModel.value = '';
+    if (dom.thinkingLevel) dom.thinkingLevel.value = 'medium';
+    if (dom.maxTurns) dom.maxTurns.value = '25';
     updateProviderFields();
     updateProviderInfo();
     showToast('Settings reset to defaults');
 }
 
-function loadSettings() {
+async function loadSettings() {
     try {
         const saved = localStorage.getItem('nexcode-agent-settings');
         if (saved) {
@@ -762,23 +990,60 @@ function loadSettings() {
     } catch (e) {
         // ignore
     }
+
+    const api = getElectronAPI();
+    if (api?.getSettings) {
+        try {
+            const mainSettings = await api.getSettings();
+            if (mainSettings) {
+                state.settings.provider = mainSettings.aiProvider || state.settings.provider;
+                state.settings.geminiApiKey = mainSettings.geminiApiKey ?? state.settings.geminiApiKey;
+                state.settings.geminiModel = mainSettings.geminiModel || state.settings.geminiModel;
+                state.settings.claudeApiKey = mainSettings.claudeApiKey ?? state.settings.claudeApiKey;
+                state.settings.claudeModel = mainSettings.claudeModel || state.settings.claudeModel;
+                state.settings.openRouterApiKey = mainSettings.openRouterApiKey ?? state.settings.openRouterApiKey;
+                state.settings.openRouterModel = mainSettings.openRouterModel || state.settings.openRouterModel;
+                state.settings.localAiBaseUrl = mainSettings.localAiBaseUrl || state.settings.localAiBaseUrl;
+                state.settings.localAiModel = mainSettings.localAiModel ?? state.settings.localAiModel;
+                if (mainSettings.compatibleAiProviders) {
+                    state.settings.compatibleAiProviders = {
+                        ...COMPATIBLE_DEFAULTS,
+                        ...mainSettings.compatibleAiProviders,
+                    };
+                }
+                state.settings.thinkingLevel = mainSettings.thinkingLevel || state.settings.thinkingLevel;
+            }
+        } catch {
+            // Fall back to localStorage copy
+        }
+    }
+    updateProviderInfo();
 }
 
 function updateProviderInfo() {
     const providerNameMap = {
         gemini: 'Gemini',
+        claude: 'Claude',
         openrouter: 'OpenRouter',
+        local: 'Local AI',
+        openai: 'OpenAI',
+        deepseek: 'DeepSeek',
+        groq: 'Groq',
+        nvidia: 'NVIDIA NIM',
+        pollinations: 'Pollinations AI',
+        custom: 'Custom',
     };
     if (dom.providerName) {
-        dom.providerName.textContent = providerNameMap[state.settings.provider] || 'Unknown';
+        dom.providerName.textContent = providerNameMap[state.settings.provider] || state.settings.provider || 'Unknown';
     }
 
     if (dom.providerModel) {
-        if (state.settings.provider === 'gemini') {
-            dom.providerModel.textContent = state.settings.geminiModel || 'Not configured';
-        } else {
-            dom.providerModel.textContent = state.settings.openRouterModel || 'Not configured';
-        }
+        const p = state.settings.provider;
+        if (p === 'gemini') dom.providerModel.textContent = state.settings.geminiModel || 'Not configured';
+        else if (p === 'claude') dom.providerModel.textContent = state.settings.claudeModel || 'Not configured';
+        else if (p === 'openrouter') dom.providerModel.textContent = state.settings.openRouterModel || 'Not configured';
+        else if (p === 'local') dom.providerModel.textContent = state.settings.localAiModel || 'auto';
+        else dom.providerModel.textContent = p;
     }
 
     updateProviderStatus(state.providerStatus);
@@ -891,16 +1156,6 @@ async function sendMessage() {
 
     if (state.isLoading) return;
 
-    // Validate API key
-    const apiKey = state.settings.provider === 'gemini'
-        ? state.settings.geminiApiKey
-        : state.settings.openRouterApiKey;
-
-    if (!apiKey) {
-        addSystemMessage('Please configure your API key in Settings before using the AI agent.');
-        return;
-    }
-
     // Add user message
     addMessage('user', text);
 
@@ -938,6 +1193,7 @@ async function sendMessage() {
 
     // Clear input and attachments
     dom.input.value = '';
+    autoResizeTextarea();
     state.attachments = [];
     renderAttachments();
 
@@ -945,12 +1201,32 @@ async function sendMessage() {
     setLoading(true);
     addTypingIndicator();
     updateProviderStatus('loading');
+    const loadingText = dom.loadingIndicator?.querySelector('.loading-text');
+    if (loadingText) loadingText.textContent = 'Agent is thinking...';
 
     // Cancel previous request if any
+    if (state.activeRequestId && window.electronAPI?.aiChatCancel) {
+        window.electronAPI.aiChatCancel(state.activeRequestId);
+    }
     if (state.abortController) {
         state.abortController.abort();
     }
     state.abortController = new AbortController();
+    const requestId = `agent-${generateId()}`;
+    state.activeRequestId = requestId;
+
+    let streamMsg = null;
+    let streamedText = '';
+    let streamedReasoning = '';
+    let unsubDelta = null;
+    let unsubStatus = null;
+
+    const ensureStreamMsg = () => {
+        if (!streamMsg) {
+            streamMsg = addMessage('agent', '');
+        }
+        return streamMsg;
+    };
 
     try {
         // Build message history for context
@@ -969,27 +1245,70 @@ async function sendMessage() {
             attachments: attachments.length > 0 ? attachments : undefined,
         });
 
-        // Call the AI via the Electron IPC bridge
-        const result = await window.electronAPI.aiChat(
-            aiMessages,
-            state.workspacePath || await refreshWorkspaceContext(),
-            state.editorContext // editorContext
-        );
+        const api = getElectronAPI();
+        const workspacePath = state.workspacePath || await refreshWorkspaceContext();
+        let result;
 
-        if (result.error) {
-            addMessage('agent', `**Error:** ${result.error}`);
+        if (api?.aiChatStream && api.onAiChatDelta && api.onAiChatStatus) {
+            unsubDelta = api.onAiChatDelta((delta) => {
+                if (delta.requestId !== requestId) return;
+                if (delta.reasoning) {
+                    streamedReasoning += delta.reasoning;
+                }
+                if (delta.text) {
+                    streamedText += delta.text;
+                }
+                const target = ensureStreamMsg();
+                if (target?.body) {
+                    target.body.dataset.rawText = streamedText;
+                    target.body.innerHTML =
+                        renderAgentMessageHtml(streamedText, streamedReasoning, null) +
+                        '<span class="streaming-cursor" aria-hidden="true"></span>';
+                    scrollToBottom();
+                }
+            });
+            unsubStatus = api.onAiChatStatus((status) => {
+                if (status.requestId !== requestId) return;
+                if (loadingText && status.label) {
+                    loadingText.textContent = status.label;
+                }
+            });
+            result = await api.aiChatStream(requestId, aiMessages, workspacePath, state.editorContext);
+        } else {
+            result = await api.aiChat(aiMessages, workspacePath, state.editorContext);
+        }
+
+        if (result.cancelled) {
+            updateProviderStatus('idle');
+            if (streamMsg?.body) {
+                streamMsg.body.innerHTML = renderAgentMessageHtml(streamedText || '*(Cancelled)*', streamedReasoning, null);
+            }
+            addSystemMessage('Request cancelled.');
+        } else if (result.error) {
+            if (streamMsg?.messageEl) streamMsg.messageEl.remove();
+            addMessage('agent', `**Error:** ${result.error}`, { reasoning: result.reasoning || streamedReasoning });
             updateProviderStatus('error');
             addSystemMessage(`Error: ${result.error}`);
         } else {
-            await applyAgentActions(result.actions || []);
-            const replyText = result.text || '*(Agent completed the task without a text response.)*';
-            addMessage('agent', replyText, {
-                actions: result.actions || [],
-            });
+            const actions = result.actions || [];
+            await applyAgentActions(actions);
+            const replyText = result.text || streamedText || '*(Agent completed the task without a text response.)*';
+            const reasoning = result.reasoning || streamedReasoning || undefined;
+
+            if (streamMsg?.body) {
+                streamMsg.body.dataset.rawText = replyText;
+                streamMsg.body.innerHTML = renderAgentMessageHtml(replyText, reasoning, actions);
+                actions.forEach((action) => addAction(action));
+            } else {
+                addMessage('agent', replyText, { actions, reasoning });
+            }
             updateProviderStatus('success');
 
             // Save to session history
             if (currentSession) {
+                if (currentSession.messages.length === 0 && (currentSession.title === 'New Chat' || currentSession.title.startsWith('Session '))) {
+                    currentSession.title = text.slice(0, 42) || 'New Chat';
+                }
                 currentSession.messages.push({
                     role: 'user',
                     text: text,
@@ -999,10 +1318,12 @@ async function sendMessage() {
                 currentSession.messages.push({
                     role: 'agent',
                     text: replyText,
+                    reasoning,
                     timestamp: new Date().toISOString(),
-                    actions: result.actions || [],
+                    actions,
                 });
                 currentSession.updatedAt = new Date();
+                persistSessions();
                 renderSessionList();
             }
         }
@@ -1017,9 +1338,14 @@ async function sendMessage() {
             updateProviderStatus('error');
         }
     } finally {
+        unsubDelta?.();
+        unsubStatus?.();
         setLoading(false);
         removeTypingIndicator();
         state.abortController = null;
+        if (state.activeRequestId === requestId) {
+            state.activeRequestId = null;
+        }
         if (state.providerStatus === 'loading') {
             updateProviderStatus('idle');
         }
@@ -1034,6 +1360,11 @@ function setLoading(loading) {
 }
 
 function cancelRequest() {
+    const api = getElectronAPI();
+    if (state.activeRequestId && api?.aiChatCancel) {
+        api.aiChatCancel(state.activeRequestId);
+        state.activeRequestId = null;
+    }
     if (state.abortController) {
         state.abortController.abort();
         state.abortController = null;
@@ -1152,10 +1483,71 @@ function setupInterfaceControls() {
     dom.runPrompt?.addEventListener('click', sendMessage);
 
     dom.toggleTerminal?.addEventListener('click', () => {
-        dom.layout?.classList.remove('inspector-collapsed');
-        dom.toggleTerminal.classList.toggle('active');
-        setInspectorTab('changes');
-        showToast('Action log opened');
+        if (!dom.terminalPanel) return;
+        const isHidden = dom.terminalPanel.classList.toggle('hidden');
+        dom.toggleTerminal.classList.toggle('active', !isHidden);
+        if (dom.terminalCwd) {
+            dom.terminalCwd.textContent = state.workspacePath || '';
+        }
+        if (!isHidden) {
+            dom.terminalInput?.focus();
+        }
+    });
+
+    dom.terminalClose?.addEventListener('click', () => {
+        dom.terminalPanel?.classList.add('hidden');
+        dom.toggleTerminal?.classList.remove('active');
+    });
+
+    dom.terminalClear?.addEventListener('click', () => {
+        if (dom.terminalOutput) dom.terminalOutput.textContent = '';
+    });
+
+    const terminalHistory = [];
+    let terminalHistoryIndex = -1;
+    dom.terminalInput?.addEventListener('keydown', async (e) => {
+        if (e.key === 'ArrowUp' && terminalHistory.length > 0) {
+            e.preventDefault();
+            terminalHistoryIndex = Math.min(terminalHistoryIndex + 1, terminalHistory.length - 1);
+            dom.terminalInput.value = terminalHistory[terminalHistory.length - 1 - terminalHistoryIndex];
+            return;
+        }
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            terminalHistoryIndex = Math.max(terminalHistoryIndex - 1, -1);
+            dom.terminalInput.value = terminalHistoryIndex === -1
+                ? ''
+                : terminalHistory[terminalHistory.length - 1 - terminalHistoryIndex];
+            return;
+        }
+        if (e.key !== 'Enter') return;
+        const command = dom.terminalInput.value.trim();
+        if (!command) return;
+        dom.terminalInput.value = '';
+        terminalHistory.push(command);
+        terminalHistoryIndex = -1;
+
+        const out = dom.terminalOutput;
+        if (!out) return;
+        const api = getElectronAPI();
+        out.textContent += (out.textContent ? '\n\n' : '') + `$ ${command}\n`;
+        out.scrollTop = out.scrollHeight;
+
+        if (!api?.runCommand) {
+            out.textContent += 'Terminal command runner is unavailable in this build.';
+            return;
+        }
+        try {
+            const result = await api.runCommand(command, state.workspacePath || null);
+            const text = result?.output || (result?.code === 0 ? '(done)' : `(exit code ${result?.code})`);
+            out.textContent += text;
+            if (result?.code !== 0) {
+                out.textContent += `\n[exit code ${result.code}]`;
+            }
+        } catch (err) {
+            out.textContent += `Error: ${err.message || err}`;
+        }
+        out.scrollTop = out.scrollHeight;
     });
 
     dom.sessionFilter?.addEventListener('click', () => {
@@ -1219,11 +1611,16 @@ function setupInterfaceControls() {
 // Initialization
 // =============================================================================
 function init() {
-    // Load settings from localStorage
-    loadSettings();
+    // Load settings from main IDE store (with localStorage fallback)
+    void loadSettings();
 
-    // Create initial session
-    createSession('New Chat');
+    // Restore saved sessions or create initial session
+    if (restoreSessions() && state.sessions.length > 0) {
+        renderSessionList();
+        switchSession(state.sessions[state.sessions.length - 1].id);
+    } else {
+        createSession('New Chat');
+    }
     setupInterfaceControls();
     void refreshWorkspaceContext();
 

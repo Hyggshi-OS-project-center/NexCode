@@ -99,9 +99,11 @@ export async function listClaudeModels(apiKey: string): Promise<ListedModel[]> {
 /** Used when the key is missing or Anthropic is unreachable. */
 function fallbackClaudeModels(): ListedModel[] {
   return [
+    { value: 'claude-opus-4-5', label: 'Claude Opus 4.5', supportsImages: true },
+    { value: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5', supportsImages: true },
+    { value: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', supportsImages: true },
     { value: 'claude-opus-4-20250514', label: 'Claude Opus 4', supportsImages: true },
     { value: 'claude-sonnet-4-20250514', label: 'Claude Sonnet 4', supportsImages: true },
-    { value: 'claude-3-5-haiku-20241022', label: 'Claude Haiku 3.5', supportsImages: true },
   ];
 }
 
@@ -219,7 +221,14 @@ function claudeThinkingBudget(level: AiThinkingLevel | undefined): number {
 
 function claudeModelSupportsThinking(model: string): boolean {
   const lower = model.toLowerCase();
-  return lower.includes('claude-sonnet-4') || lower.includes('claude-opus-4') || lower.includes('3-7-sonnet');
+  return (
+    lower.includes('claude-sonnet-4') ||
+    lower.includes('claude-opus-4') ||
+    lower.includes('claude-haiku-4') ||
+    lower.includes('claude-4') ||
+    lower.includes('claude-5') ||
+    lower.includes('3-7-sonnet')
+  );
 }
 
 export async function chatWithClaude(
@@ -270,7 +279,7 @@ export async function chatWithClaude(
   const budgetTokens = claudeThinkingBudget(runtimeOptions?.thinkingLevel);
   let allowThinking = runtimeOptions?.thinkingLevel !== 'off' && claudeModelSupportsThinking(selectedModel);
   let iteration = 0;
-  const maxIterations = 10;
+  const maxIterations = 25;
 
   try {
     while (iteration < maxIterations) {
@@ -279,7 +288,7 @@ export async function chatWithClaude(
 
       const buildBody = (withThinking: boolean) => JSON.stringify({
         model: selectedModel,
-        max_tokens: withThinking ? Math.max(8192, budgetTokens + 4096) : 8192,
+        max_tokens: withThinking ? Math.max(16384, budgetTokens + 4096) : 16384,
         system: systemPrompt,
         messages: claudeMessages,
         tools,
@@ -396,7 +405,7 @@ export async function chatWithClaude(
   if (transcript.length > 0) return { text: transcript.join('').trim(), reasoning, actions: orUndefined(actions) };
   if (actions.length > 0) return completedActionsFallback(actions);
   return {
-    error: 'Agent stopped after reaching maximum iterations (10).',
+    error: 'Agent stopped after reaching maximum iterations (25).',
     actions: orUndefined(actions),
   };
 }

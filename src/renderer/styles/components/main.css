@@ -16,6 +16,7 @@
 @import url("./breakpoints.css");
 @import url("./git-panel.css");
 @import url("./markdown-preview.css");
+@import url("./notebook-viewer.css");
 @import url("./license-modal.css");
 @import url("./unsaved-changes.css");
 @import url("./cmd-approval.css");

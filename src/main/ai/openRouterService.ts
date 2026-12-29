@@ -230,7 +230,7 @@ export async function chatWithOpenRouter(
   const reasoningTranscript: string[] = [];
   const thinkingLevel = runtimeOptions?.thinkingLevel;
   let iteration = 0;
-  const maxIterations = 10;
+  const maxIterations = 25;
 
   try {
     while (iteration < maxIterations) {
@@ -243,7 +243,7 @@ export async function chatWithOpenRouter(
         tools,
         temperature: 0.2,
         top_p: 0.95,
-        max_tokens: 8192,
+        max_tokens: 16384,
         ...(thinkingLevel && thinkingLevel !== 'off' ? { reasoning: { effort: thinkingLevel } } : {}),
         ...(callbacks.onDelta ? { stream: true } : {}),
       });
@@ -356,7 +356,7 @@ export async function chatWithOpenRouter(
   if (transcript.length > 0) return { text: transcript.join('').trim(), reasoning, actions: orUndefined(actions) };
   if (actions.length > 0) return completedActionsFallback(actions);
   return {
-    error: 'Agent stopped after reaching maximum iterations (10).',
+    error: 'Agent stopped after reaching maximum iterations (25).',
     actions: orUndefined(actions),
   };
 }
@@ -556,11 +556,17 @@ function openRouterModelIdSupportsImages(model: string): boolean {
     'gpt-4.1',
     'gpt-4v',
     'gpt-5',
+    'o3',
+    'o4',
     'claude-3',
+    'claude-4',
+    'claude-5',
     'claude-sonnet-4',
     'claude-opus-4',
     'claude-haiku-4',
     'gemini',
+    'grok-4',
+    'llama-4',
     'qwen-vl',
     'llava',
     'pixtral',

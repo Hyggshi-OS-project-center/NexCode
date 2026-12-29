@@ -41,6 +41,8 @@ export class DiffEditor {
   private rejectBtn: HTMLButtonElement | null = null;
   private acceptAllBtn: HTMLButtonElement | null = null;
   private dismissBtn: HTMLButtonElement | null = null;
+  private isReadOnlyMode = false;
+  private isInlineDiff = false;
 
   constructor(containerId: string) {
     this.container = document.getElementById(containerId)!;
@@ -75,6 +77,39 @@ export class DiffEditor {
   }
 
   /**
+   * Show a read-only Git diff (VS Code style) comparing original vs modified content.
+   */
+  showReadOnlyDiff(options: {
+    filePath: string;
+    originalContent: string;
+    modifiedContent: string;
+    subtitle?: string;
+    inline?: boolean;
+    onOpenFile?: () => void;
+    onHide?: () => void;
+  }): void {
+    this.isReadOnlyMode = true;
+    this.isInlineDiff = Boolean(options.inline);
+    this.pendingWrites = [
+      {
+        path: options.filePath,
+        originalContent: options.originalContent,
+        modifiedContent: options.modifiedContent,
+        label: options.subtitle ?? 'Working Tree',
+      },
+    ];
+    this.currentIndex = 0;
+    this.onHide = options.onHide ?? (() => {});
+
+    this.renderReadOnlyOverlay(options.filePath, options.subtitle ?? 'Working Tree', options.onOpenFile);
+    this.mountDiffEditor();
+    if (this.diffEditor && this.isInlineDiff) {
+      this.diffEditor.updateOptions({ renderSideBySide: false });
+    }
+    this.updateCurrentWrite();
+  }
+
+  /**
    * Hide and dispose the diff editor.
    */
   hide(): void {
@@ -82,6 +117,7 @@ export class DiffEditor {
     this.removeOverlay();
     this.pendingWrites = [];
     this.currentIndex = 0;
+    this.isReadOnlyMode = false;
     this.onHide();
   }
 
@@ -103,9 +139,8 @@ export class DiffEditor {
     overlay.innerHTML = `
       <div class="diff-editor-toolbar">
         <div class="diff-editor-toolbar-left">
-          <svg class="diff-editor-icon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor">
-            <path d="M8 2.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8z"/>
-            <path d="M5 7.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5a.5.5 0 0 1-.5-.5z"/>
+          <svg class="diff-editor-icon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M12.561 4.35398L9.647 1.43998C9.368 1.16098 8.981 1.00098 8.586 1.00098H4C2.897 1.00098 2 1.89798 2 3.00098V13.001C2 14.104 2.897 15.001 4 15.001H11C12.103 15.001 13 14.104 13 13.001V5.41498C13 5.01998 12.84 4.63398 12.561 4.35398ZM12 13C12 13.552 11.552 14 11 14H4C3.448 14 3 13.552 3 13V2.99998C3 2.44798 3.448 1.99998 4 1.99998H8.586C8.718 1.99998 8.847 2.05398 8.94 2.14598L11.854 5.05998C11.947 5.15298 12 5.28198 12 5.41398V13ZM10 6.49998C10 6.77598 9.776 6.99998 9.5 6.99998H8V8.49998C8 8.77598 7.776 8.99998 7.5 8.99998C7.224 8.99998 7 8.77598 7 8.49998V6.99998H5.5C5.224 6.99998 5 6.77598 5 6.49998C5 6.22398 5.224 5.99998 5.5 5.99998H7V4.49998C7 4.22398 7.224 3.99998 7.5 3.99998C7.776 3.99998 8 4.22398 8 4.49998V5.99998H9.5C9.776 5.99998 10 6.22398 10 6.49998ZM10 11.5C10 11.776 9.776 12 9.5 12H5.5C5.224 12 5 11.776 5 11.5C5 11.224 5.224 11 5.5 11H9.5C9.776 11 10 11.224 10 11.5Z"/>
           </svg>
           <span class="diff-editor-title">AI Changes Review</span>
           <span class="diff-editor-counter" id="diff-editor-counter"></span>
@@ -167,6 +202,65 @@ export class DiffEditor {
     });
   }
 
+  private renderReadOnlyOverlay(filePath: string, subtitle: string, onOpenFile?: () => void): void {
+    this.removeOverlay();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'diff-editor-overlay';
+    overlay.className = 'diff-editor-overlay';
+    const fileName = filePath.split(/[/\\]/).pop() ?? filePath;
+    overlay.innerHTML = `
+      <div class="diff-editor-toolbar">
+        <div class="diff-editor-toolbar-left">
+          <svg class="diff-editor-icon" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M12.561 4.35398L9.647 1.43998C9.368 1.16098 8.981 1.00098 8.586 1.00098H4C2.897 1.00098 2 1.89798 2 3.00098V13.001C2 14.104 2.897 15.001 4 15.001H11C12.103 15.001 13 14.104 13 13.001V5.41498C13 5.01998 12.84 4.63398 12.561 4.35398ZM12 13C12 13.552 11.552 14 11 14H4C3.448 14 3 13.552 3 13V2.99998C3 2.44798 3.448 1.99998 4 1.99998H8.586C8.718 1.99998 8.847 2.05398 8.94 2.14598L11.854 5.05998C11.947 5.15298 12 5.28198 12 5.41398V13ZM10 6.49998C10 6.77598 9.776 6.99998 9.5 6.99998H8V8.49998C8 8.77598 7.776 8.99998 7.5 8.99998C7.224 8.99998 7 8.77598 7 8.49998V6.99998H5.5C5.224 6.99998 5 6.77598 5 6.49998C5 6.22398 5.224 5.99998 5.5 5.99998H7V4.49998C7 4.22398 7.224 3.99998 7.5 3.99998C7.776 3.99998 8 4.22398 8 4.49998V5.99998H9.5C9.776 5.99998 10 6.22398 10 6.49998ZM10 11.5C10 11.776 9.776 12 9.5 12H5.5C5.224 12 5 11.776 5 11.5C5 11.224 5.224 11 5.5 11H9.5C9.776 11 10 11.224 10 11.5Z"/>
+          </svg>
+          <span class="diff-editor-title">${fileName} (${subtitle})</span>
+          <span class="diff-editor-counter" id="diff-editor-counter">Git Diff</span>
+        </div>
+        <div class="diff-editor-toolbar-right">
+          <span class="diff-editor-filepath" id="diff-editor-filepath"></span>
+          <button type="button" class="diff-btn" id="diff-btn-toggle-inline" title="Toggle inline / side-by-side diff">
+            ${this.isInlineDiff ? 'Side by Side' : 'Inline'}
+          </button>
+          ${onOpenFile ? '<button type="button" class="diff-btn diff-btn-approve" id="diff-btn-open-file" title="Open file in editor">Open File</button>' : ''}
+          <button type="button" class="diff-btn diff-btn-dismiss" id="diff-btn-dismiss" title="Close diff (Esc)">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8 2.146 2.854z"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="diff-editor-container" id="diff-editor-mount"></div>
+    `;
+
+    this.container.appendChild(overlay);
+    this.overlayEl = overlay;
+    this.filePathEl = overlay.querySelector('#diff-editor-filepath');
+    this.counterEl = overlay.querySelector('#diff-editor-counter');
+    this.dismissBtn = overlay.querySelector('#diff-btn-dismiss');
+
+    const toggleInlineBtn = overlay.querySelector<HTMLButtonElement>('#diff-btn-toggle-inline');
+    toggleInlineBtn?.addEventListener('click', () => {
+      this.isInlineDiff = !this.isInlineDiff;
+      this.diffEditor?.updateOptions({ renderSideBySide: !this.isInlineDiff });
+      toggleInlineBtn.textContent = this.isInlineDiff ? 'Side by Side' : 'Inline';
+    });
+
+    if (onOpenFile) {
+      overlay.querySelector('#diff-btn-open-file')?.addEventListener('click', () => {
+        this.hide();
+        onOpenFile();
+      });
+    }
+
+    this.dismissBtn?.addEventListener('click', () => this.hide());
+    this.overlayEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this.hide();
+      }
+    });
+  }
+
   private removeOverlay(): void {
     if (this.overlayEl) {
       this.overlayEl.remove();
@@ -222,7 +316,7 @@ export class DiffEditor {
       this.filePathEl.textContent = write.path;
       this.filePathEl.title = write.path;
     }
-    if (this.counterEl) {
+    if (this.counterEl && !this.isReadOnlyMode) {
       this.counterEl.textContent = `${this.currentIndex + 1} of ${this.pendingWrites.length}`;
     }
 

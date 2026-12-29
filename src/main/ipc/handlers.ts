@@ -61,7 +61,7 @@ import {
 } from '../ai/localService';
 import { openMcpSession } from '../ai/mcpService';
 import { buildAiSearchConfig } from '../ai/agentTools';
-import { validateWrittenFile } from '../ai/agentWorkflow';
+import { runCommandCapture, validateWrittenFile } from '../ai/agentWorkflow';
 import type { AiStreamCallbacks } from '../ai/streaming';
 import {
   clearConversations,
@@ -835,6 +835,12 @@ export function registerIpcHandlers(
   safeIpc.handle('ai:validate', async (_e, filePath: string, workspacePath: string | null) => {
     const cwd = workspacePath ?? process.cwd();
     return validateWrittenFile(filePath, workspacePath ?? null, cwd, []);
+  });
+
+  // Execute a command safely without spawning a shell (used by the Agent window terminal drawer)
+  safeIpc.handle('agent:run-command', async (_e, command: string, workspacePath?: string | null) => {
+    const cwd = workspacePath || currentWorkspacePath || process.cwd();
+    return runCommandCapture(command, cwd);
   });
 
   // Dynamic AI model listing

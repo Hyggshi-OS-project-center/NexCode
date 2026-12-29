@@ -38,9 +38,9 @@ const DEFAULT_LOCAL_BASE_URL = 'http://localhost:11434/v1';
 /** Local CPU/iGPU inference can be slow, especially while the model is still loading. */
 const CHAT_TIMEOUT_MS = 10 * 60_000;
 const MODELS_TIMEOUT_MS = 5_000;
-const MAX_ITERATIONS = 10;
+const MAX_ITERATIONS = 25;
 /** Keep replies modest: local models usually run with a small context window. */
-const MAX_TOKENS = 4096;
+const MAX_TOKENS = 8192;
 const TOOL_RESPONSE_PREVIEW_LENGTH = 300;
 
 // ---------------------------------------------------------------------------

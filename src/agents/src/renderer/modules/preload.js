@@ -25,6 +25,43 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
 
     /**
+     * Streaming chat counterpart to `aiChat`. Text and reasoning arrive via
+     * `onAiChatDelta`, tool progress via `onAiChatStatus`.
+     */
+    aiChatStream: (requestId, messages, workspacePath, editorContext) => {
+        return ipcRenderer.invoke('ai:chat-stream', requestId, messages, workspacePath, editorContext);
+    },
+
+    /** Cancel an in-flight streaming request by id. */
+    aiChatCancel: (requestId) => {
+        ipcRenderer.send('ai:chat-cancel', requestId);
+    },
+
+    /** Subscribe to streamed text and reasoning fragments. Returns unsubscribe fn. */
+    onAiChatDelta: (callback) => {
+        const handler = (_event, delta) => callback(delta);
+        ipcRenderer.on('ai:chat-delta', handler);
+        return () => ipcRenderer.removeListener('ai:chat-delta', handler);
+    },
+
+    /** Subscribe to live agent-loop tool/thinking status updates. Returns unsubscribe fn. */
+    onAiChatStatus: (callback) => {
+        const handler = (_event, status) => callback(status);
+        ipcRenderer.on('ai:chat-status', handler);
+        return () => ipcRenderer.removeListener('ai:chat-status', handler);
+    },
+
+    /** List relative files and folders in a workspace for the Files inspector tab. */
+    listWorkspaceFiles: (workspacePath) => {
+        return ipcRenderer.invoke('ai:listWorkspaceFiles', workspacePath);
+    },
+
+    /** Run a command safely in the workspace directory via execFile (no shell). */
+    runCommand: (command, workspacePath) => {
+        return ipcRenderer.invoke('agent:run-command', command, workspacePath || null);
+    },
+
+    /**
      * Write a file to disk. Used to apply write_file agent actions — this
      * window has no diff-review UI, so it is fully autonomous and applies
      * changes immediately.
@@ -92,6 +129,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
      */
     getSettings: () => {
         return ipcRenderer.invoke('settings:get');
+    },
+
+    /**
+     * Persist updated settings to the main IDE store so the backend AI dispatcher uses them.
+     * @param {object} partial
+     * @returns {Promise<object>}
+     */
+    setSettings: (partial) => {
+        return ipcRenderer.invoke('settings:set', partial);
     },
 
     /**

@@ -38,7 +38,7 @@ class McpStdioClient {
     await this.request('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'NexCode IDE', version: '4.0.0' },
+      clientInfo: { name: 'NexCode IDE', version: '5.0.0' },
     });
     this.notify('notifications/initialized');
   }

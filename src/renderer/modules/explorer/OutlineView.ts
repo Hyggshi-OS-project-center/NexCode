@@ -5,7 +5,7 @@ import * as monaco from 'monaco-editor';
 import {
   getTypeScriptWorker,
   getJavaScriptWorker,
-} from 'monaco-editor/esm/vs/language/typescript/monaco.contribution';
+} from 'monaco-editor/language/typescript/monaco.contribution';
 
 export interface OutlineItem {
   name: string;

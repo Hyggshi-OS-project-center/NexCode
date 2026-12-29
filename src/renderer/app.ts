@@ -24,6 +24,7 @@ import { EditorManager } from './modules/editor/EditorManager';
 import { EditorIdleEasterEgg } from './modules/editor/EditorIdleEasterEgg';
 import { BinaryFileView } from './modules/editor/BinaryFileView';
 import { MarkdownPreview, renderMarkdown } from './modules/editor/MarkdownPreview';
+import { NotebookViewer } from './modules/editor/NotebookViewer';
 import { EditorBanner } from './modules/editor/EditorBanner';
 import { UntitledEditorHint } from './modules/editor/UntitledEditorHint';
 import { hasManyInvisibleCharacters } from './utils/textAnalysis';
@@ -398,7 +399,52 @@ const browserElectronAPI: ElectronAPI = (() => {
           case 'clearRecentFiles':
             return async () => [];
           case 'searchMarketplaceExtensions':
-            return async () => [];
+            return async (query: string, limit = 20) => {
+              const normalizedLimit = Math.max(1, Math.min(50, Math.floor(limit) || 20));
+              const url = new URL('https://open-vsx.org/api/-/search');
+              url.searchParams.set('query', query ?? '');
+              url.searchParams.set('size', String(normalizedLimit));
+              url.searchParams.set('sortBy', 'downloadCount');
+              url.searchParams.set('sortOrder', 'desc');
+              try {
+                const res = await fetch(url.toString());
+                if (!res.ok) return [];
+                const data = (await res.json()) as {
+                  extensions?: Array<{
+                    namespace?: string;
+                    name?: string;
+                    version?: string;
+                    displayName?: string;
+                    description?: string;
+                    files?: { download?: string; icon?: string };
+                    downloadCount?: number;
+                    averageRating?: number;
+                    reviewCount?: number;
+                  }>;
+                };
+                return (data.extensions ?? [])
+                  .filter((ext) => Boolean(ext.files?.download))
+                  .map((ext) => {
+                    const publisher = ext.namespace ?? '';
+                    const name = ext.name ?? '';
+                    return {
+                      identifier: `${publisher}.${name}`,
+                      publisher,
+                      name,
+                      displayName: ext.displayName || name,
+                      description: ext.description || '',
+                      version: ext.version || '0.0.0',
+                      downloadUrl: ext.files!.download!,
+                      iconUrl: ext.files?.icon ?? null,
+                      installs: typeof ext.downloadCount === 'number' ? ext.downloadCount : null,
+                      rating: typeof ext.averageRating === 'number' ? ext.averageRating : null,
+                      ratingCount: typeof ext.reviewCount === 'number' ? ext.reviewCount : null,
+                    };
+                  });
+              } catch {
+                return [];
+              }
+            };
           case 'readFileBinary':
             return async (filePath: string) => {
               if (isWebExtensionPath(filePath)) {
@@ -523,6 +569,8 @@ class NexusApp {
   private moments!: NexCodeMoments;
   private updates!: UpdateController;
   private mdPreview!: MarkdownPreview;
+  private notebookViewer!: NotebookViewer;
+  private notebookRawFiles = new Set<string>();
   private releaseNotes!: ReleaseNotesView;
   private renameService!: RenameService;
   private diffEditor!: DiffEditor;
@@ -744,6 +792,14 @@ class NexusApp {
 
       splash.setStatus('Loading Markdown preview…');
       this.mdPreview = new MarkdownPreview('editor-container');
+      this.notebookViewer = new NotebookViewer('editor-container');
+      this.notebookViewer.onViewRaw(() => {
+        const active = this.tabs.getActivePath();
+        if (active && /\.ipynb$/i.test(active)) {
+          this.notebookRawFiles.add(active);
+          this.editor.show();
+        }
+      });
       this.releaseNotes = new ReleaseNotesView('editor-container');
       this.mdPreview.onHide(() => {
         // Restore editor layout after closing preview
@@ -882,10 +938,13 @@ class NexusApp {
         (filePath) => {
           void this.openFile(filePath);
         },
-        (filePath, _staged) => {
-          void this.openFile(filePath);
+        (filePath, staged) => {
+          void this.openGitDiff(filePath, staged);
         },
       );
+      this.statusBar.onGitSync(() => {
+        void this.gitPanel.refresh().then((s) => this.statusBar.setBranch(s?.branch ?? null, s?.isRepo));
+      });
 
       splash.setStatus('Loading AI chat…');
       this.chatPanel = new ChatPanel(
@@ -1688,6 +1747,46 @@ class NexusApp {
   }
 
   /** Apply agent tool results — show diff review for writes, open reads, run commands. */
+  private async openGitDiff(relPath: string, staged: boolean): Promise<void> {
+    if (!this.workspacePath) {
+      await this.openFile(relPath);
+      return;
+    }
+
+    const normalizedRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const fullPath = `${this.workspacePath.replace(/[\\/]+$/, '')}/${normalizedRel}`;
+
+    let originalContent = '';
+    try {
+      const head = await window.electronAPI.gitFileAtHead(this.workspacePath, normalizedRel);
+      originalContent = head ?? '';
+    } catch {
+      originalContent = '';
+    }
+
+    let modifiedContent = '';
+    try {
+      modifiedContent = await window.electronAPI.readFile(fullPath);
+    } catch {
+      modifiedContent = '';
+    }
+
+    this.diffEditorActive = true;
+    this.diffEditor.showReadOnlyDiff({
+      filePath: fullPath,
+      originalContent,
+      modifiedContent,
+      subtitle: staged ? 'Index / Staged' : 'Working Tree',
+      inline: false,
+      onOpenFile: () => {
+        void this.openFile(fullPath);
+      },
+      onHide: () => {
+        this.diffEditorActive = false;
+      },
+    });
+  }
+
   private async handleAgentActions(actions: AiAgentAction[]): Promise<void> {
     const hour = new Date().getHours();
     if ((hour === 3 || hour === 15) && actions.some((action) => action.type === 'write_file' || action.type === 'run_command')) {
@@ -1859,6 +1958,7 @@ class NexusApp {
       this.binaryView.hide();
       this.releaseNotes.hide();
       this.mdPreview.hide();
+      this.notebookViewer.hide();
       this.welcome.hide();
       // Show the browser view with the file URL
       this.browserView.show(path);
@@ -3569,6 +3669,7 @@ class NexusApp {
     this.binaryView.hide();
     this.editorBanner.hide();
     this.mdPreview.hide();
+    this.notebookViewer.hide();
     this.releaseNotes.hide();
     this.browserView.hide();
     document.getElementById('settings-view')?.classList.add('hidden');
@@ -3986,6 +4087,8 @@ class NexusApp {
     this.binaryView.hide();
     this.browserView.hide();
     this.statusBar.restoreTextEditor(this.settings);
+    this.statusBar.setEncoding('UTF-8');
+    this.statusBar.setEol(content.includes('\r\n') ? 'CRLF' : 'LF');
     this.updateRunButtonForActiveTab();
     this.editor.show();
     await this.editor.openFile(path, content);
@@ -3994,6 +4097,7 @@ class NexusApp {
 
     // Auto-update Markdown preview if it is open
     const isMarkdown = /\.md$/i.test(path);
+    const isNotebook = /\.ipynb$/i.test(path);
     const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
     if (previewBtn) previewBtn.style.display = isMarkdown ? '' : 'none';
     if (isMarkdown && this.mdPreview.isVisible()) {
@@ -4002,6 +4106,13 @@ class NexusApp {
       this.mdPreview.setTitle(filename);
     } else if (!isMarkdown) {
       this.mdPreview.hide();
+    }
+
+    if (isNotebook && !this.notebookRawFiles.has(path)) {
+      const filename = path.split(/[\/\\]/).pop() ?? path;
+      this.notebookViewer.show(content, filename);
+    } else {
+      this.notebookViewer.hide();
     }
 
     if (checkUnicode && hasManyInvisibleCharacters(content) && !this.unicodeHighlightDisabled) {
@@ -4031,6 +4142,7 @@ class NexusApp {
     this.binaryView.hide();
     this.editorBanner.hide();
     this.mdPreview.hide();
+    this.notebookViewer.hide();
     await this.releaseNotes.show();
     this.statusBar.setFile("What's New");
     this.statusBar.setInternalPage('Release Notes');
@@ -4055,6 +4167,7 @@ class NexusApp {
     this.binaryView.hide();
     this.editorBanner.hide();
     this.mdPreview.hide();
+    this.notebookViewer.hide();
     this.releaseNotes.hide();
     this.statusBar.setFile('Welcome');
     this.statusBar.setInternalPage('Welcome');
@@ -4532,6 +4645,7 @@ class NexusApp {
       this.binaryView.hide();
       this.editorBanner.hide();
       this.mdPreview.hide();
+      this.notebookViewer.hide();
       this.releaseNotes.hide();
       this.browserView.hide();
       this.statusBar.setFile('Welcome');
@@ -5031,6 +5145,7 @@ class NexusApp {
         this.binaryView.hide();
         this.editorBanner.hide();
         this.mdPreview.hide();
+        this.notebookViewer.hide();
         this.releaseNotes.hide();
         this.browserView.hide();
         this.statusBar.setFile('Welcome');
@@ -5046,6 +5161,7 @@ class NexusApp {
           this.untitledHint.hide();
           this.showBinaryTab(active);
           this.mdPreview.hide();
+          this.notebookViewer.hide();
           this.browserView.hide();
         } else if (this.releaseNotes.isReleaseNotesPath(active)) {
           this.untitledHint.hide();
@@ -5053,6 +5169,7 @@ class NexusApp {
           this.binaryView.hide();
           this.editorBanner.hide();
           this.mdPreview.hide();
+          this.notebookViewer.hide();
           this.browserView.hide();
           void this.releaseNotes.show();
         } else {
@@ -5063,6 +5180,14 @@ class NexusApp {
           this.updateRunButtonForActiveTab();
           if (!isMarkdown) {
             this.mdPreview.hide();
+          }
+          const isNotebook = active ? /\.ipynb$/i.test(active) : false;
+          if (!isNotebook || this.notebookRawFiles.has(active!)) {
+            this.notebookViewer.hide();
+          } else {
+            const nbContent = this.editor.getContent(active!) ?? '';
+            const nbName = active!.split(/[\/\\]/).pop() ?? active!;
+            this.notebookViewer.show(nbContent, nbName);
           }
           this.updateUntitledHint(active ?? null);
         }
@@ -5077,7 +5202,9 @@ class NexusApp {
       this.binaryView.hide();
       this.releaseNotes.hide();
       this.mdPreview.hide();
+      this.notebookViewer.hide();
       this.browserView.hide();
+      this.statusBar.setNoActiveFile();
       const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
       if (previewBtn) previewBtn.style.display = 'none';
       this.updateRunButtonForActiveTab();

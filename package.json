@@ -56,7 +56,7 @@
     "node-pty": "^1.1.0"
   },
   "devDependencies": {
-    "@types/node": "^22.20.4",
+    "@types/node": "^25.9.13",
     "@xterm/addon-clipboard": "^0.2.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-ligatures": "^0.10.0",
@@ -68,15 +68,15 @@
     "concurrently": "^9.1.2",
     "cross-env": "^10.1.0",
     "decode-ico": "^0.4.1",
-    "electron": "43.8.7",
+    "electron": "45.8.2",
     "electron-builder": "^25.1.8",
-    "monaco-editor": "^0.55.1",
+    "monaco-editor": "^0.58.0",
     "pdfjs-dist": "^4.0.269",
     "rcedit": "^5.0.2",
     "sharp": "^0.33.5",
     "to-ico": "^1.1.5",
-    "typescript": "5.9.3",
-    "vite": "8.3.5",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
     "wait-on": "^8.0.3"
   },
   "build": {
@@ -211,7 +211,7 @@
     }
   },
   "allowScripts": {
-    "electron@43.8.7": true,
+    "electron@45.8.2": true,
     "esbuild@0.25.12": true,
     "sharp@0.33.5": true,
     "node-pty@1.1.0": true

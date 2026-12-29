@@ -172,7 +172,7 @@ function thinkingBudgetForLevel(level: AiThinkingLevel | undefined): number | nu
 
 function modelSupportsThinkingConfig(model: string): boolean {
   const lower = model.toLowerCase();
-  return lower.includes('2.5') || lower.includes('gemini-3') || lower.includes('thinking');
+  return lower.includes('2.5') || lower.includes('gemini-3') || lower.includes('gemini-4') || lower.includes('thinking');
 }
 
 export async function chatWithGemini(
@@ -239,7 +239,7 @@ export async function chatWithGemini(
   let allowThinkingConfig = runtimeOptions?.thinkingLevel !== 'off' && modelSupportsThinkingConfig(selectedModel);
   const thinkingBudget = thinkingBudgetForLevel(runtimeOptions?.thinkingLevel);
   let iteration = 0;
-  const maxIterations = 10;
+  const maxIterations = 25;
 
   try {
     while (iteration < maxIterations) {
@@ -253,7 +253,7 @@ export async function chatWithGemini(
           temperature: 0.2,
           topP: 0.95,
           topK: 40,
-          maxOutputTokens: 8192,
+          maxOutputTokens: 32768,
           ...(withThinking && thinkingBudget && thinkingBudget > 0
             ? { thinkingConfig: { includeThoughts: true, thinkingBudget } }
             : {}),
@@ -376,7 +376,7 @@ export async function chatWithGemini(
 
   if (transcript.length > 0) return { text: transcript.join('').trim(), actions: orUndefined(actions) };
   return {
-    error: 'Agent stopped after reaching maximum iterations (10).',
+    error: 'Agent stopped after reaching maximum iterations (25).',
     actions: orUndefined(actions),
   };
 }

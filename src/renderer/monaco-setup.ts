@@ -3,19 +3,19 @@
  * Language services are loaded on demand so autocomplete works while typing.
  */
 import * as monaco from 'monaco-editor';
-import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
-import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker?worker';
-import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
-import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker';
-import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
+import editorWorker from 'monaco-editor/editor/editor.worker?worker';
+import cssWorker from 'monaco-editor/language/css/css.worker?worker';
+import htmlWorker from 'monaco-editor/language/html/html.worker?worker';
+import jsonWorker from 'monaco-editor/language/json/json.worker?worker';
+import tsWorker from 'monaco-editor/language/typescript/ts.worker?worker';
 
 // Register CSS language for color decorators (color picker on hex/rgb values)
-import 'monaco-editor/esm/vs/language/css/monaco.contribution';
+import 'monaco-editor/language/css/monaco.contribution';
 // Register HTML language for embedded CSS color support
-import 'monaco-editor/esm/vs/language/html/monaco.contribution';
+import 'monaco-editor/language/html/monaco.contribution';
 // Register TypeScript and JSON languages for syntax support
-import 'monaco-editor/esm/vs/language/typescript/monaco.contribution';
-import 'monaco-editor/esm/vs/language/json/monaco.contribution';
+import 'monaco-editor/language/typescript/monaco.contribution';
+import 'monaco-editor/language/json/monaco.contribution';
 
 import { hoscLanguageDef, hoscMonarchTokens } from './utils/hoscMonarch';
 

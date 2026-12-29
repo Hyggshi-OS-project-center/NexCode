@@ -48,6 +48,27 @@ export interface ExternalAgentTool {
 
 export const AGENT_TOOL_DEFS: NeutralToolDef[] = [
   {
+    name: 'edit_file',
+    description:
+      'Makes a targeted search-and-replace edit in an existing workspace file without rewriting the whole file. Prefer this over write_file for small or localized edits.',
+    params: {
+      filePath: { type: 'string', description: 'Path relative to workspace root or absolute' },
+      target: {
+        type: 'string',
+        description: 'Exact existing text to find in the file (include enough context lines so it is unique).',
+      },
+      replacement: {
+        type: 'string',
+        description: 'Exact replacement text to substitute in place of target.',
+      },
+      replaceAll: {
+        type: 'boolean',
+        description: 'If true, replace all occurrences of target. Defaults to false (requires unique match).',
+      },
+    },
+    required: ['filePath', 'target', 'replacement'],
+  },
+  {
     name: 'write_file',
     description:
       'Writes content to a file in the workspace. Use this instead of showing code in chat when the user wants a file created or updated.',
@@ -410,6 +431,67 @@ export class AgentRunState {
     return { result: `Prepared ${resolved} for diff review.` };
   }
 
+  async editFile(
+    filePath: string,
+    target: string,
+    replacement: string,
+    replaceAll = false,
+  ): Promise<{ result?: string; error?: string }> {
+    const resolved = resolveInWorkspace(filePath, this.workspacePath);
+    let originalContent: string;
+    try {
+      originalContent = await this.readWithOverlay(resolved);
+    } catch (err) {
+      return {
+        error: `Cannot read ${resolved} for edit_file: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    if (!target) {
+      return { error: 'edit_file requires a non-empty "target" string.' };
+    }
+
+    const firstIdx = originalContent.indexOf(target);
+    if (firstIdx === -1) {
+      return {
+        error:
+          `Target text was not found in ${displayPath(filePath, this.workspacePath)}. ` +
+          'Call read_file first and pass the exact existing text (including indentation and line breaks).',
+      };
+    }
+
+    let updatedContent: string;
+    let replacements = 1;
+    if (replaceAll) {
+      const parts = originalContent.split(target);
+      replacements = parts.length - 1;
+      updatedContent = parts.join(replacement);
+    } else {
+      const secondIdx = originalContent.indexOf(target, firstIdx + target.length);
+      if (secondIdx !== -1) {
+        return {
+          error:
+            `Target text matched multiple locations in ${displayPath(filePath, this.workspacePath)}. ` +
+            'Include more surrounding context lines to make target unique, or set replaceAll to true.',
+        };
+      }
+      updatedContent =
+        originalContent.slice(0, firstIdx) + replacement + originalContent.slice(firstIdx + target.length);
+    }
+
+    this.pendingFiles.set(resolved, updatedContent);
+    this.actions.push({
+      type: 'write_file',
+      path: resolved,
+      content: updatedContent,
+      originalContent,
+      label: `Edited file \`${displayPath(filePath, this.workspacePath)}\` (${replacements} replacement${replacements === 1 ? '' : 's'})`,
+    });
+    return {
+      result: `Prepared edit to ${resolved} (${replacements} replacement${replacements === 1 ? '' : 's'}) for diff review.`,
+    };
+  }
+
   async readFile(filePath: string): Promise<{ result: string }> {
     const resolved = resolveInWorkspace(filePath, this.workspacePath);
     const content = await this.readWithOverlay(resolved);
@@ -665,6 +747,21 @@ export async function executeAgentTool(
 ): Promise<{ result?: unknown; error?: string }> {
   try {
     switch (name) {
+      case 'edit_file': {
+        const filePath = pickString(args, PATH_KEYS);
+        if (!filePath) {
+          return { error: 'edit_file needs a "filePath" argument (a string path).' };
+        }
+        const target = coerceToText(args.target ?? args.oldText ?? args.old_string ?? args.search);
+        const replacement = coerceToText(args.replacement ?? args.newText ?? args.new_string ?? args.replace ?? '');
+        if (target === null || !target) {
+          return { error: 'edit_file needs a non-empty "target" string matching existing file text.' };
+        }
+        if (replacement === null) {
+          return { error: 'edit_file needs a "replacement" string.' };
+        }
+        return await state.editFile(filePath, target, replacement, Boolean(args.replaceAll ?? args.replace_all));
+      }
       case 'write_file': {
         const filePath = pickString(args, PATH_KEYS);
         if (!filePath) {
@@ -747,9 +844,10 @@ export const AGENT_WORKFLOW_INSTRUCTIONS = [
   'Explore before you edit: use list_directory and search_files to find the relevant files instead of guessing paths.',
   'Use search_files and list_directory for local workspace code; use ai_search to look up up-to-date documentation, APIs, package versions, or unfamiliar error messages on the web, and fetch_url to read a specific http/https documentation page.',
   'Use generate_image when the user asks you to create, draw, or generate an image, illustration, icon, or visual asset.',
-  'When the user asks you to create or change files, you MUST call write_file; do not only paste code in chat.',
+  'When the user asks you to create or change files, you MUST call edit_file or write_file; do not only paste code in chat.',
+  'Prefer edit_file for targeted changes to existing files (read the file first if unsure of exact lines). Use write_file when creating a new file or rewriting most of a file.',
   'write_file arguments: "filePath" is a string path and "content" is the complete file text as ONE plain string (never an object, never an array).',
-  'If changing the active file or selected code, call write_file with the active file path and the full updated file content.',
+  'If changing the active file or selected code, call edit_file (for localized changes) or write_file (for full rewrites) with the active file path.',
   'Use delete_file only when the user explicitly asks to remove a file.',
   'Workflow: inspect files when needed, write the full updated file, run command checks when useful, read errors, and fix the code until validation passes or no reliable local check exists. Keep using tools while the task is incomplete; only give the final answer once the requested work is complete.',
   'After every write_file result, review validation output. If validation failed, you MUST fix the reported errors with another write_file before giving a final answer.',

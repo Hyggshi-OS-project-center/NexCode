@@ -281,6 +281,7 @@
     <button type="button" id="status-terminal" class="statusbar-btn" title="Toggle terminal">Terminal</button>
     <button type="button" id="status-trust" class="statusbar-btn" title="Manage Workspace Trust" style="display:none;"></button>
     <span id="status-branch">● NexCode</span>
+    <button type="button" id="status-git-sync" class="statusbar-btn" title="Synchronize Changes (Refresh Git)" aria-label="Sync Git" style="display:none;">↻</button>
     <button type="button" id="status-problems" class="statusbar-btn status-problems-btn" title="No Problems" aria-label="Problems">
       <span id="status-problems-errors">⊗ 0</span>
       <span id="status-problems-warnings">△ 0</span>
@@ -288,9 +289,11 @@
     <span id="status-cwd" class="status-cwd" title="Terminal directory"></span>
     <span id="status-file"></span>
     <span class="status-spacer"></span>
-    <span id="status-position">Ln 1, Col 1</span>
-    <span id="status-language">Plain Text</span>
-    <span id="status-indent">Spaces: 2</span>
+    <span id="status-position"></span>
+    <span id="status-indent"></span>
+    <span id="status-encoding" title="Select Encoding"></span>
+    <span id="status-eol" title="Select End of Line Sequence"></span>
+    <span id="status-language"></span>
     <span id="status-theme">Dark</span>
     <button type="button" id="status-notifications" class="statusbar-btn status-notifications-btn" title="No Notifications" aria-label="Notifications">
       <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">

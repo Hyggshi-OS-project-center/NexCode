@@ -343,7 +343,31 @@ export class PluginHost {
         },
       },
       Uri: {
-        file: (path: string) => ({ fsPath: path, path, toString: () => path }),
+        file: (filePath: string) => ({
+          scheme: 'file',
+          fsPath: filePath,
+          path: filePath,
+          toString: () => filePath,
+        }),
+        parse: (value: string) => ({
+          scheme: value.includes(':') ? value.split(':', 1)[0] : 'file',
+          fsPath: value,
+          path: value,
+          toString: () => value,
+        }),
+        joinPath: (base: { fsPath?: string; path?: string; scheme?: string }, ...segments: string[]) => {
+          const rawBase = String(base?.path ?? base?.fsPath ?? '').replace(/\\/g, '/').replace(/\/+$/, '');
+          const cleaned = segments
+            .map((seg) => String(seg).replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
+            .filter(Boolean);
+          const joined = [rawBase, ...cleaned].filter(Boolean).join('/');
+          return {
+            scheme: base?.scheme ?? 'file',
+            fsPath: joined,
+            path: joined,
+            toString: () => joined,
+          };
+        },
       },
       Disposable: {
         from: (...items: Disposable[]) => ({

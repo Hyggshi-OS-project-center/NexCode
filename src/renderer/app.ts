@@ -25,6 +25,7 @@ import { EditorIdleEasterEgg } from './modules/editor/EditorIdleEasterEgg';
 import { BinaryFileView } from './modules/editor/BinaryFileView';
 import { MarkdownPreview, renderMarkdown } from './modules/editor/MarkdownPreview';
 import { NotebookViewer } from './modules/editor/NotebookViewer';
+import { registerPackageJsonScriptCodeLens } from './modules/editor/packageJsonScripts';
 import { EditorBanner } from './modules/editor/EditorBanner';
 import { UntitledEditorHint } from './modules/editor/UntitledEditorHint';
 import { hasManyInvisibleCharacters } from './utils/textAnalysis';
@@ -916,7 +917,14 @@ class NexusApp {
         (moment) => {
           if (moment === 'legacySplash2025') this.moments.showLegacySplashEnabled();
         },
+        (uri) => {
+          this.openUrlInBrowser(uri);
+        },
       );
+      registerPackageJsonScriptCodeLens((scriptName) => {
+        void this.terminal.show();
+        void this.terminal.sendCommand(`npm run ${scriptName}`, true);
+      });
 
       splash.setStatus('Loading search & replace…');
       this.search = new SearchReplace(this.editor);
@@ -927,6 +935,18 @@ class NexusApp {
         void this.applySettings(partial),
       );
       this.settingsPanel.setUninstallExtensionHandler((extension) => this.uninstallExtensionFromSettings(extension));
+      this.settingsPanel.setOpenJsonHandler((scope) => {
+        void (async () => {
+          try {
+            if (window.electronAPI.ensureSettingsJson) {
+              const target = await window.electronAPI.ensureSettingsJson(scope, this.workspacePath);
+              await this.openFile(target);
+            }
+          } catch (err) {
+            console.warn('[Settings] Failed to open settings.json:', err);
+          }
+        })();
+      });
 
       splash.setStatus('Loading source control…');
       this.gitPanel = new GitPanel(
@@ -1705,6 +1725,7 @@ class NexusApp {
       title.textContent = 'SOURCE CONTROL';
       this.explorer.hide();
       this.gitPanel.setWorkspace(this.workspacePath);
+      this.settingsPanel.setWorkspacePath(this.workspacePath);
       this.editor.setWorkspacePath(this.workspacePath);
       void this.gitPanel.refresh().then((s) => this.statusBar.setBranch(s?.branch ?? null, s?.isRepo));
     } else if (panel === 'debug') {
@@ -3324,6 +3345,7 @@ class NexusApp {
     this.explorer.getTimeline().clear();
     this.pluginHost.emit('folderOpened', folder);
     this.gitPanel.setWorkspace(folder);
+    this.settingsPanel.setWorkspacePath(folder);
     this.editor.setWorkspacePath(folder);
     this.updateViewState();
     // Auto-add .nexcode to .gitignore so NexCode's own data (custom assets,
@@ -3963,6 +3985,11 @@ class NexusApp {
   }
 
   private async openFile(path: string, forceText = false, preview = false): Promise<void> {
+    if (path.startsWith('__nexcode_browser__:')) {
+      this.openUrlInBrowser(path.slice('__nexcode_browser__:'.length));
+      return;
+    }
+
     if (this.releaseNotes.isReleaseNotesPath(path)) {
       await this.openReleaseNotes();
       return;
@@ -4093,6 +4120,7 @@ class NexusApp {
     this.editor.show();
     await this.editor.openFile(path, content);
     this.statusBar.setFile(path);
+    this.updateBreadcrumbs(path);
     void this.refreshOutline();
 
     // Auto-update Markdown preview if it is open
@@ -4130,6 +4158,71 @@ class NexusApp {
   /** Show the built-in Open VSX extension marketplace. */
   private async openExtensionMarketplace(): Promise<void> {
     await this.showSidebarPanel('extensions');
+  }
+
+  private openUrlInBrowser(url: string): void {
+    const tabPath = `__nexcode_browser__:${url}`;
+    this.tabs.openTab(tabPath);
+    document.getElementById('extension-detail-view')?.classList.add('hidden');
+    const splitRoot = document.getElementById('editor-split-root');
+    if (splitRoot) splitRoot.style.display = '';
+    this.editor.hide();
+    this.untitledHint.hide();
+    this.binaryView.hide();
+    this.releaseNotes.hide();
+    this.mdPreview.hide();
+    this.notebookViewer.hide();
+    this.welcome.hide();
+    this.browserView.show(url);
+    this.statusBar.setFile(url);
+    this.statusBar.setLanguage('Browser');
+    this.updateBreadcrumbs(null);
+  }
+
+  private updateBreadcrumbs(filePath: string | null): void {
+    const nav = document.getElementById('editor-breadcrumbs');
+    if (!nav) return;
+
+    if (
+      !filePath ||
+      filePath === WELCOME_TAB_PATH ||
+      filePath.startsWith('untitled:') ||
+      filePath.startsWith('__nexcode_') ||
+      this.releaseNotes.isReleaseNotesPath(filePath)
+    ) {
+      nav.innerHTML = '';
+      nav.classList.add('hidden');
+      return;
+    }
+
+    const normalized = filePath.replace(/\\/g, '/');
+    let display = normalized.replace(/^\/+/, '');
+    if (this.workspacePath) {
+      const ws = this.workspacePath.replace(/\\/g, '/').replace(/\/+$/, '');
+      if (normalized.startsWith(`${ws}/`)) {
+        display = normalized.slice(ws.length + 1);
+      }
+    }
+
+    const segments = display.split('/').filter(Boolean);
+    if (segments.length === 0) {
+      nav.innerHTML = '';
+      nav.classList.add('hidden');
+      return;
+    }
+
+    nav.innerHTML = segments
+      .map((seg, i) => {
+        const sep = i > 0 ? '<span class="breadcrumb-sep" aria-hidden="true">›</span>' : '';
+        const escaped = seg
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+        return `${sep}<span class="breadcrumb-segment">${escaped}</span>`;
+      })
+      .join('');
+    nav.title = filePath;
+    nav.classList.remove('hidden');
   }
 
   private async openReleaseNotes(markShown = false): Promise<void> {
@@ -4633,6 +4726,11 @@ class NexusApp {
     document.getElementById('extension-detail-view')?.classList.add('hidden');
     const splitRoot = document.getElementById('editor-split-root');
     if (splitRoot) splitRoot.style.display = '';
+    if (path.startsWith('__nexcode_browser__:')) {
+      this.openUrlInBrowser(path.slice('__nexcode_browser__:'.length));
+      return;
+    }
+
     if (this.releaseNotes.isReleaseNotesPath(path)) {
       await this.openReleaseNotes();
       return;
@@ -4650,6 +4748,7 @@ class NexusApp {
       this.browserView.hide();
       this.statusBar.setFile('Welcome');
       this.statusBar.setInternalPage('Welcome');
+      this.updateBreadcrumbs(null);
       this.updateRunButtonForActiveTab();
       return;
     }
@@ -4838,7 +4937,18 @@ class NexusApp {
 
     const items: MenuItem[] = [
       { label: 'New Text File', shortcut: 'Ctrl+N', action: () => void this.newUntitledFile() },
-      { label: 'New File…', action: () => void this.newUntitledFile() },
+      { label: 'New File…', shortcut: 'Ctrl+Alt+N', action: () => void this.newUntitledFile() },
+      {
+        label: 'New Window',
+        shortcut: 'Ctrl+Shift+N',
+        action: () => {
+          if (window.electronAPI.newWindow) {
+            window.electronAPI.newWindow();
+          } else {
+            window.open(window.location.href, '_blank');
+          }
+        },
+      },
       { separator: true },
       { label: 'Open File…', shortcut: 'Ctrl+O', action: () => void this.pickFile() },
       { label: 'Open Folder…', shortcut: 'Ctrl+Shift+O', action: () => void this.openFolder() },
@@ -4847,9 +4957,54 @@ class NexusApp {
       { label: 'Save', shortcut: 'Ctrl+S', action: () => void this.saveActiveFile() },
       { label: 'Save As…', shortcut: 'Ctrl+Shift+S', action: () => void this.saveActiveFileAs() },
       {
+        label: 'Save All',
+        disabled: this.dirtyFiles.size === 0,
+        action: () => {
+          void (async () => {
+            for (const filePath of [...this.dirtyFiles]) {
+              await this.saveFile(filePath, false);
+            }
+          })();
+        },
+      },
+      { separator: true },
+      {
         label: 'Auto Save',
         checked: this.settings.autoSave,
         action: () => void this.toggleAutoSave(),
+      },
+      {
+        label: 'Preferences',
+        submenu: [
+          {
+            label: 'Settings',
+            shortcut: 'Ctrl+,',
+            action: () => void this.openSettingsTab(),
+          },
+          {
+            label: 'Open User Settings (JSON)',
+            action: () => {
+              void (async () => {
+                if (window.electronAPI.ensureSettingsJson) {
+                  const target = await window.electronAPI.ensureSettingsJson('user', this.workspacePath);
+                  await this.openFile(target);
+                }
+              })();
+            },
+          },
+          {
+            label: 'Open Workspace Settings (JSON)',
+            disabled: !this.workspacePath,
+            action: () => {
+              void (async () => {
+                if (this.workspacePath && window.electronAPI.ensureSettingsJson) {
+                  const target = await window.electronAPI.ensureSettingsJson('workspace', this.workspacePath);
+                  await this.openFile(target);
+                }
+              })();
+            },
+          },
+        ],
       },
     ];
 
@@ -4889,7 +5044,40 @@ class NexusApp {
 
     items.push(
       { separator: true },
-      { label: 'Revert File', action: () => void this.revertActiveFile() },
+      { label: 'Revert File', disabled: !this.tabs.getActivePath(), action: () => void this.revertActiveFile() },
+      {
+        label: 'Close Editor',
+        shortcut: 'Ctrl+W',
+        disabled: !this.tabs.getActivePath(),
+        action: () => {
+          const active = this.tabs.getActivePath();
+          if (active) this.tabs.closeTab(active);
+        },
+      },
+      {
+        label: 'Close Folder',
+        shortcut: 'Ctrl+K F',
+        disabled: !this.workspacePath,
+        action: () => {
+          this.workspacePath = null;
+          this.gitPanel.setWorkspace(null);
+          this.settingsPanel.setWorkspacePath(null);
+          this.explorer.clearFolder();
+          this.statusBar.setBranch(null, false);
+          this.updateBreadcrumbs(null);
+        },
+      },
+      {
+        label: 'Close Window',
+        shortcut: 'Alt+F4',
+        action: () => window.electronAPI.closeWindow(),
+      },
+      { separator: true },
+      {
+        label: 'Exit',
+        shortcut: 'Ctrl+Q',
+        action: () => window.electronAPI.closeWindow(),
+      },
     );
 
     return items;
@@ -5154,6 +5342,8 @@ class NexusApp {
       } else if (active?.startsWith('__nexcode_extension__/')) {
         this.untitledHint.hide();
         this.showExtensionDetailsTab(active);
+      } else if (active?.startsWith('__nexcode_browser__:')) {
+        this.openUrlInBrowser(active.slice('__nexcode_browser__:'.length));
       } else {
         this.welcome.hide();
 
@@ -5190,6 +5380,7 @@ class NexusApp {
             this.notebookViewer.show(nbContent, nbName);
           }
           this.updateUntitledHint(active ?? null);
+          this.updateBreadcrumbs(active ?? null);
         }
       }
     } else {
@@ -5205,6 +5396,7 @@ class NexusApp {
       this.notebookViewer.hide();
       this.browserView.hide();
       this.statusBar.setNoActiveFile();
+      this.updateBreadcrumbs(null);
       const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
       if (previewBtn) previewBtn.style.display = 'none';
       this.updateRunButtonForActiveTab();

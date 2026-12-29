@@ -18,7 +18,13 @@ import {
 import type { CompatibleAiProvider } from '../../shared/types';
 import type { UpdateChannel } from '../../shared/types';
 import { TerminalManager } from '../terminal/TerminalManager';
-import { getSettings, setSettings } from '../settings/store';
+import {
+  ensureSettingsJson,
+  getSettings,
+  loadWorkspaceSettings,
+  saveWorkspaceSettings,
+  setSettings,
+} from '../settings/store';
 import {
   getExtension,
   getMediaKind,
@@ -474,16 +480,34 @@ export function registerIpcHandlers(
 
   safeIpc.handle('settings:get', () => getSettings());
   safeIpc.handle('settings:set', (_e, partial: Partial<AppSettings>) => setSettings(partial));
+  safeIpc.handle('settings:ensure-json', (_e, scope: 'user' | 'workspace', workspacePath?: string | null) =>
+    ensureSettingsJson(scope, workspacePath ?? currentWorkspacePath),
+  );
+  safeIpc.handle('settings:get-workspace', (_e, workspacePath?: string | null) => {
+    const target = workspacePath ?? currentWorkspacePath;
+    return target ? loadWorkspaceSettings(target) : {};
+  });
+  safeIpc.handle('settings:set-workspace', (_e, partial: Partial<AppSettings>, workspacePath?: string | null) => {
+    const target = workspacePath ?? currentWorkspacePath;
+    if (!target) throw new Error('No workspace folder is open.');
+    return saveWorkspaceSettings(target, partial);
+  });
 
-  safeIpc.on('window:minimize', () => getWindow()?.minimize());
-  safeIpc.on('window:maximize', () => {
-    const win = getWindow();
+  safeIpc.on('window:minimize', (e) => {
+    (BrowserWindow.fromWebContents(e.sender) ?? getWindow())?.minimize();
+  });
+  safeIpc.on('window:maximize', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender) ?? getWindow();
     if (!win) return;
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
   });
-  safeIpc.on('window:close', () => getWindow()?.close());
-  safeIpc.handle('window:isMaximized', () => getWindow()?.isMaximized() ?? false);
+  safeIpc.on('window:close', (e) => {
+    (BrowserWindow.fromWebContents(e.sender) ?? getWindow())?.close();
+  });
+  safeIpc.handle('window:isMaximized', (e) => {
+    return (BrowserWindow.fromWebContents(e.sender) ?? getWindow())?.isMaximized() ?? false;
+  });
   let currentEditorContext: import('../../shared/types').AiEditorContext | null = null;
   safeIpc.handle('ai:get-editor-context', async () => currentEditorContext);
   safeIpc.on('ai:set-editor-context', (_e, ctx: import('../../shared/types').AiEditorContext | null) => {

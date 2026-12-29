@@ -119,6 +119,11 @@ export class SettingsPanel {
   private onChange: SettingsChangeHandler;
   private current: AppSettings;
   private activeCategory: SettingsCategory = 'appearance';
+  private activeScope: 'user' | 'workspace' = 'user';
+  private searchQuery = '';
+  private workspacePath: string | null = null;
+  private workspaceOverrides: Partial<AppSettings> = {};
+  private onOpenJson?: (scope: 'user' | 'workspace') => void;
   private iconThemes: { id: string; label: string }[] = [];
   private colorThemes: { id: string; label: string }[] = [];
   private installedExtensions: InstalledExtensionSummary[] = [];
@@ -161,33 +166,143 @@ export class SettingsPanel {
     this.onUninstallExtension = handler;
   }
 
+  setOpenJsonHandler(handler: (scope: 'user' | 'workspace') => void): void {
+    this.onOpenJson = handler;
+  }
+
+  setWorkspacePath(workspacePath: string | null): void {
+    this.workspacePath = workspacePath;
+    if (!workspacePath) {
+      this.workspaceOverrides = {};
+      if (this.activeScope === 'workspace') this.activeScope = 'user';
+    } else if (window.electronAPI.getWorkspaceSettings) {
+      void window.electronAPI.getWorkspaceSettings(workspacePath).then((ws) => {
+        this.workspaceOverrides = ws ?? {};
+        if (this.activeScope === 'workspace' && this.container.childElementCount > 0) {
+          this.render();
+        }
+      });
+    }
+  }
+
   update(settings: AppSettings): void {
     this.current = settings;
     this.render();
   }
 
   private render(): void {
-    const s = this.current;
+    const s: AppSettings =
+      this.activeScope === 'workspace'
+        ? ({ ...this.current, ...this.workspaceOverrides } as AppSettings)
+        : this.current;
+    const hasWorkspace = Boolean(this.workspacePath);
+    const scopeHint =
+      this.activeScope === 'workspace'
+        ? `<span class="stab-scope-hint">Saves to <code>.nexcode/settings.json</code></span>`
+        : `<span class="stab-scope-hint">Saves to User <code>settings.json</code></span>`;
+
     this.container.innerHTML = `
-      <div class="stab-layout">
-        <nav class="stab-nav" role="navigation" aria-label="Settings categories">
-          <div class="stab-nav-title">Settings</div>
-          ${CATEGORIES.map(cat => `
+      <div class="stab-root">
+        <div class="stab-topbar">
+          <div class="stab-search-row">
+            <input
+              type="text"
+              class="stab-search-input"
+              id="stab-search-input"
+              placeholder="Search settings..."
+              value="${this.escapeAttr(this.searchQuery)}"
+              autocomplete="off"
+              spellcheck="false"
+            />
             <button
-              class="stab-nav-item ${this.activeCategory === cat.id ? 'active' : ''}"
-              data-cat="${cat.id}"
               type="button"
-              aria-pressed="${this.activeCategory === cat.id}"
-            >${cat.label}</button>
-          `).join('')}
-        </nav>
-        <div class="stab-content" role="region" aria-label="${CATEGORIES.find(c => c.id === this.activeCategory)?.label}">
-          <div class="stab-content-inner">
-            ${this.renderCategory(s)}
+              class="stab-open-json-btn"
+              id="stab-open-json"
+              title="Open ${this.activeScope === 'workspace' ? 'Workspace' : 'User'} settings.json"
+            >{ } Open Settings (JSON)</button>
+          </div>
+          <div class="stab-scope-bar" role="tablist" aria-label="Settings scope">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${this.activeScope === 'user'}"
+              class="stab-scope-tab ${this.activeScope === 'user' ? 'active' : ''}"
+              data-scope="user"
+            >User</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${this.activeScope === 'workspace'}"
+              class="stab-scope-tab ${this.activeScope === 'workspace' ? 'active' : ''}"
+              data-scope="workspace"
+              ${hasWorkspace ? '' : 'disabled title="Open a workspace folder to edit Workspace settings"'}
+            >Workspace</button>
+            ${scopeHint}
+          </div>
+        </div>
+        <div class="stab-layout">
+          <nav class="stab-nav" role="navigation" aria-label="Settings categories">
+            <div class="stab-nav-title">Settings</div>
+            ${CATEGORIES.map(cat => `
+              <button
+                class="stab-nav-item ${this.activeCategory === cat.id ? 'active' : ''}"
+                data-cat="${cat.id}"
+                type="button"
+                aria-pressed="${this.activeCategory === cat.id}"
+              >${cat.label}</button>
+            `).join('')}
+          </nav>
+          <div class="stab-content" role="region" aria-label="${CATEGORIES.find(c => c.id === this.activeCategory)?.label}">
+            <div class="stab-content-inner">
+              ${this.renderCategory(s)}
+            </div>
           </div>
         </div>
       </div>
     `;
+
+    // Scope tabs (User / Workspace)
+    this.container.querySelectorAll<HTMLButtonElement>('.stab-scope-tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextScope = btn.dataset.scope as 'user' | 'workspace';
+        if (nextScope === 'workspace' && !this.workspacePath) return;
+        this.activeScope = nextScope;
+        if (nextScope === 'workspace' && this.workspacePath && window.electronAPI.getWorkspaceSettings) {
+          void window.electronAPI.getWorkspaceSettings(this.workspacePath).then((ws) => {
+            this.workspaceOverrides = ws ?? {};
+            this.render();
+          });
+          return;
+        }
+        this.render();
+      });
+    });
+
+    // Open settings.json button
+    this.container.querySelector('#stab-open-json')?.addEventListener('click', () => {
+      this.onOpenJson?.(this.activeScope);
+    });
+
+    // Live search filter across setting rows
+    const searchInput = this.container.querySelector<HTMLInputElement>('#stab-search-input');
+    const applyFilter = (q: string) => {
+      const needle = q.trim().toLowerCase();
+      this.container.querySelectorAll<HTMLElement>('.stab-row, .stab-card, .stab-field').forEach((row) => {
+        if (!needle) {
+          row.style.display = '';
+          return;
+        }
+        const text = (row.textContent ?? '').toLowerCase();
+        row.style.display = text.includes(needle) ? '' : 'none';
+      });
+    };
+    if (searchInput) {
+      applyFilter(this.searchQuery);
+      searchInput.addEventListener('input', () => {
+        this.searchQuery = searchInput.value;
+        applyFilter(this.searchQuery);
+      });
+    }
 
     // Nav clicks
     this.container.querySelectorAll<HTMLButtonElement>('.stab-nav-item').forEach(btn => {
@@ -317,12 +432,66 @@ export class SettingsPanel {
         <input type="number" id="set-fontSize" min="10" max="32" value="${s.fontSize}" />
         <span class="stab-unit">px</span>
       `)}
+      ${this.row('Line Height', `
+        <input type="number" id="set-lineHeight" min="0" max="64" value="${s.lineHeight ?? 0}" />
+        <span class="stab-unit">px (0 = auto)</span>
+      `, 'Controls the line height. Use 0 to compute automatically from font size.')}
+      ${this.toggle('Font Ligatures', 'set-fontLigatures', s.fontLigatures ?? false, 'Enable font ligatures for fonts like Fira Code or JetBrains Mono.')}
       ${this.row('Tab Size', `
         <input type="number" id="set-tabSize" min="2" max="8" value="${s.tabSize}" />
         <span class="stab-unit">spaces</span>
       `)}
       ${this.toggle('Word Wrap', 'set-wordWrap', s.wordWrap, 'Wrap long lines at the editor boundary.')}
-      ${this.toggle('Minimap', 'set-minimap', s.minimap, 'Show the code overview minimap on the right.')}
+      <div class="stab-divider"></div>
+      <h3 class="stab-subsection-title">Display &amp; Layout</h3>
+      ${this.row('Line Numbers', `
+        <select id="set-lineNumbers">
+          <option value="on" ${(s.lineNumbers ?? 'on') === 'on' ? 'selected' : ''}>On</option>
+          <option value="off" ${(s.lineNumbers ?? 'on') === 'off' ? 'selected' : ''}>Off</option>
+          <option value="relative" ${(s.lineNumbers ?? 'on') === 'relative' ? 'selected' : ''}>Relative</option>
+          <option value="interval" ${(s.lineNumbers ?? 'on') === 'interval' ? 'selected' : ''}>Interval</option>
+        </select>
+      `, 'Controls the display of line numbers.')}
+      ${this.row('Render Whitespace', `
+        <select id="set-renderWhitespace">
+          <option value="none" ${(s.renderWhitespace ?? 'selection') === 'none' ? 'selected' : ''}>None</option>
+          <option value="boundary" ${(s.renderWhitespace ?? 'selection') === 'boundary' ? 'selected' : ''}>Boundary</option>
+          <option value="selection" ${(s.renderWhitespace ?? 'selection') === 'selection' ? 'selected' : ''}>Selection</option>
+          <option value="trailing" ${(s.renderWhitespace ?? 'selection') === 'trailing' ? 'selected' : ''}>Trailing</option>
+          <option value="all" ${(s.renderWhitespace ?? 'selection') === 'all' ? 'selected' : ''}>All</option>
+        </select>
+      `, 'Controls how the editor renders whitespace characters.')}
+      ${this.row('Render Line Highlight', `
+        <select id="set-renderLineHighlight">
+          <option value="none" ${(s.renderLineHighlight ?? 'all') === 'none' ? 'selected' : ''}>None</option>
+          <option value="gutter" ${(s.renderLineHighlight ?? 'all') === 'gutter' ? 'selected' : ''}>Gutter</option>
+          <option value="line" ${(s.renderLineHighlight ?? 'all') === 'line' ? 'selected' : ''}>Line</option>
+          <option value="all" ${(s.renderLineHighlight ?? 'all') === 'all' ? 'selected' : ''}>All</option>
+        </select>
+      `, 'Controls how the editor highlights the current line.')}
+      ${this.row('Cursor Style', `
+        <select id="set-cursorStyle">
+          <option value="line" ${(s.cursorStyle ?? 'line') === 'line' ? 'selected' : ''}>Line</option>
+          <option value="block" ${(s.cursorStyle ?? 'line') === 'block' ? 'selected' : ''}>Block</option>
+          <option value="underline" ${(s.cursorStyle ?? 'line') === 'underline' ? 'selected' : ''}>Underline</option>
+          <option value="line-thin" ${(s.cursorStyle ?? 'line') === 'line-thin' ? 'selected' : ''}>Line Thin</option>
+          <option value="block-outline" ${(s.cursorStyle ?? 'line') === 'block-outline' ? 'selected' : ''}>Block Outline</option>
+          <option value="underline-thin" ${(s.cursorStyle ?? 'line') === 'underline-thin' ? 'selected' : ''}>Underline Thin</option>
+        </select>
+      `, 'Controls the shape of the cursor in the editor.')}
+      <div class="stab-divider"></div>
+      <h3 class="stab-subsection-title">Minimap &amp; Scrolling</h3>
+      ${this.toggle('Minimap', 'set-minimap', s.minimap, 'Show the code overview minimap.')}
+      ${this.row('Minimap Side', `
+        <select id="set-minimapSide">
+          <option value="right" ${(s.minimapSide ?? 'right') === 'right' ? 'selected' : ''}>Right</option>
+          <option value="left" ${(s.minimapSide ?? 'right') === 'left' ? 'selected' : ''}>Left</option>
+        </select>
+      `, 'Controls which side the minimap is rendered on.')}
+      ${this.toggle('Sticky Scroll', 'set-stickyScroll', s.stickyScroll ?? true, 'Show nested current scopes at the top of the editor.')}
+      ${this.toggle('Scroll Beyond Last Line', 'set-scrollBeyondLastLine', s.scrollBeyondLastLine ?? true, 'Allow scrolling past the last line of a file.')}
+      ${this.toggle('Mouse Wheel Zoom', 'set-mouseWheelZoom', s.mouseWheelZoom ?? false, 'Zoom font size when scrolling with Ctrl pressed.')}
+      ${this.toggle('Format On Paste', 'set-formatOnPaste', s.formatOnPaste ?? false, 'Automatically format pasted content when a formatter is available.')}
       <div class="stab-divider"></div>
       <h3 class="stab-subsection-title">Bracket Pairs</h3>
       ${this.toggle('Bracket Pair Colorization', 'set-bracketColor', s.bracketPairColorization ?? true, 'Color-code matching bracket pairs for readability.')}
@@ -805,6 +974,18 @@ export class SettingsPanel {
     this.bind('set-easterEggEnabled', 'change', el => this.patch({ easterEggEnabled: (el as HTMLInputElement).checked }));
     this.bind('set-reducedMotion', 'change', el => this.patch({ reducedMotion: (el as HTMLInputElement).checked }));
     this.bind('set-showHiddenFiles', 'change', el => this.patch({ showHiddenFiles: (el as HTMLInputElement).checked }));
+    // Expanded Text Editor settings
+    this.bind('set-lineHeight', 'change', el => this.patch({ lineHeight: Number((el as HTMLInputElement).value) || 0 }));
+    this.bind('set-fontLigatures', 'change', el => this.patch({ fontLigatures: (el as HTMLInputElement).checked }));
+    this.bind('set-lineNumbers', 'change', el => this.patch({ lineNumbers: (el as HTMLSelectElement).value as AppSettings['lineNumbers'] }));
+    this.bind('set-renderWhitespace', 'change', el => this.patch({ renderWhitespace: (el as HTMLSelectElement).value as AppSettings['renderWhitespace'] }));
+    this.bind('set-renderLineHighlight', 'change', el => this.patch({ renderLineHighlight: (el as HTMLSelectElement).value as AppSettings['renderLineHighlight'] }));
+    this.bind('set-cursorStyle', 'change', el => this.patch({ cursorStyle: (el as HTMLSelectElement).value as AppSettings['cursorStyle'] }));
+    this.bind('set-minimapSide', 'change', el => this.patch({ minimapSide: (el as HTMLSelectElement).value as AppSettings['minimapSide'] }));
+    this.bind('set-stickyScroll', 'change', el => this.patch({ stickyScroll: (el as HTMLInputElement).checked }));
+    this.bind('set-scrollBeyondLastLine', 'change', el => this.patch({ scrollBeyondLastLine: (el as HTMLInputElement).checked }));
+    this.bind('set-mouseWheelZoom', 'change', el => this.patch({ mouseWheelZoom: (el as HTMLInputElement).checked }));
+    this.bind('set-formatOnPaste', 'change', el => this.patch({ formatOnPaste: (el as HTMLInputElement).checked }));
     this.container.querySelector('#btn-settings-about')?.addEventListener('click', () => {
       try { window.electronAPI.showAboutWindow(); } catch { /* ignore */ }
     });
@@ -826,6 +1007,12 @@ export class SettingsPanel {
   }
 
   private patch(partial: Partial<AppSettings>): void {
+    if (this.activeScope === 'workspace' && this.workspacePath && window.electronAPI.setWorkspaceSettings) {
+      this.workspaceOverrides = { ...this.workspaceOverrides, ...partial };
+      void window.electronAPI.setWorkspaceSettings(partial, this.workspacePath);
+      this.onChange(partial);
+      return;
+    }
     this.current = { ...this.current, ...partial };
     this.onChange(partial);
   }

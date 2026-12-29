@@ -53,4 +53,61 @@ export async function setSettings(partial: Partial<AppSettings>): Promise<AppSet
   return { ...cache };
 }
 
+export function getUserSettingsPath(): string {
+  return settingsPath();
+}
+
+export function getWorkspaceSettingsPath(workspacePath: string): string {
+  return path.join(workspacePath, '.nexcode', 'settings.json');
+}
+
+export async function ensureSettingsJson(
+  scope: 'user' | 'workspace',
+  workspacePath?: string | null,
+): Promise<string> {
+  if (scope === 'workspace') {
+    if (!workspacePath) {
+      throw new Error('Open a workspace folder first to edit Workspace settings.json.');
+    }
+    const target = getWorkspaceSettingsPath(workspacePath);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    try {
+      await fs.access(target);
+    } catch {
+      await fs.writeFile(target, '{\n}\n', 'utf-8');
+    }
+    return target;
+  }
+
+  const target = settingsPath();
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  try {
+    await fs.access(target);
+  } catch {
+    await fs.writeFile(target, JSON.stringify(cache, null, 2) + '\n', 'utf-8');
+  }
+  return target;
+}
+
+export async function loadWorkspaceSettings(workspacePath: string): Promise<Partial<AppSettings>> {
+  try {
+    const raw = await fs.readFile(getWorkspaceSettingsPath(workspacePath), 'utf-8');
+    return JSON.parse(raw) as Partial<AppSettings>;
+  } catch {
+    return {};
+  }
+}
+
+export async function saveWorkspaceSettings(
+  workspacePath: string,
+  partial: Partial<AppSettings>,
+): Promise<Partial<AppSettings>> {
+  const target = getWorkspaceSettingsPath(workspacePath);
+  const existing = await loadWorkspaceSettings(workspacePath);
+  const merged = { ...existing, ...partial };
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, JSON.stringify(merged, null, 2) + '\n', 'utf-8');
+  return merged;
+}
+
 app.whenReady().then(() => loadSettings());

@@ -50,7 +50,7 @@ export class BrowserView {
         <button class="browser-nav-btn browser-console-toggle" title="Toggle Console">&#9776;</button>
       </div>
       <div class="browser-view-frame">
-        <iframe class="browser-iframe" sandbox="allow-scripts allow-forms allow-popups allow-modals"></iframe>
+        <iframe class="browser-iframe" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"></iframe>
       </div>
       <div class="browser-console-panel hidden">
         <div class="browser-console-header">
@@ -309,6 +309,13 @@ export class BrowserView {
   // ==================== FILE LOADING ====================
 
   private async loadFileContent(filePath: string): Promise<void> {
+    if (/^https?:\/\//i.test(filePath.trim())) {
+      if (this.iframe) {
+        this.iframe.removeAttribute('srcdoc');
+        this.iframe.src = filePath.trim();
+      }
+      return;
+    }
     try {
       const content = await window.electronAPI.readFile(filePath);
       const fileDir = this.getParentDir(filePath);
@@ -345,6 +352,7 @@ export class BrowserView {
       }
 
       if (this.iframe) {
+        this.iframe.removeAttribute('src');
         this.iframe.srcdoc = inlinedContent;
       }
     } catch (err) {

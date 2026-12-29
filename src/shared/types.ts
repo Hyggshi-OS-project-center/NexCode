@@ -213,6 +213,18 @@ export interface AppSettings {
   imageProvider?: 'auto' | 'gemini' | 'openai' | 'openrouter' | 'pollinations';
   /** Default aspect ratio / frame for AI image generation */
   imageAspectRatio?: AiImageAspectRatio;
+  /** Expanded VS Code-style Text Editor settings */
+  lineNumbers?: 'on' | 'off' | 'relative' | 'interval';
+  lineHeight?: number;
+  fontLigatures?: boolean;
+  renderWhitespace?: 'none' | 'boundary' | 'selection' | 'trailing' | 'all';
+  renderLineHighlight?: 'none' | 'gutter' | 'line' | 'all';
+  cursorStyle?: 'line' | 'block' | 'underline' | 'line-thin' | 'block-outline' | 'underline-thin';
+  stickyScroll?: boolean;
+  scrollBeyondLastLine?: boolean;
+  formatOnPaste?: boolean;
+  mouseWheelZoom?: boolean;
+  minimapSide?: 'right' | 'left';
 }
 
 export type AiThinkingLevel = 'off' | 'low' | 'medium' | 'high';
@@ -675,9 +687,13 @@ export interface ElectronAPI {
   rename: (oldPath: string, newPath: string) => Promise<void>;
   getSettings: () => Promise<AppSettings>;
   setSettings: (settings: Partial<AppSettings>) => Promise<AppSettings>;
+  ensureSettingsJson?: (scope: 'user' | 'workspace', workspacePath?: string | null) => Promise<string>;
+  getWorkspaceSettings?: (workspacePath?: string | null) => Promise<Partial<AppSettings>>;
+  setWorkspaceSettings?: (partial: Partial<AppSettings>, workspacePath?: string | null) => Promise<Partial<AppSettings>>;
   minimizeWindow: () => void;
   maximizeWindow: () => void;
   closeWindow: () => void;
+  newWindow?: () => void;
   isMaximized: () => Promise<boolean>;
   showAboutWindow: () => void;
   showEasterEggWindow: () => void;

@@ -210,3 +210,41 @@
   background: var(--text-primary);
   transform: scaleY(1.4);
 }
+
+/* ── VS Code-style Breadcrumbs bar ──────────────────────────────────────── */
+.editor-breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--text-secondary, rgba(255, 255, 255, 0.65));
+  background: var(--bg-editor);
+  border-bottom: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.06));
+  overflow: hidden;
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.editor-breadcrumbs.hidden {
+  display: none;
+}
+
+.breadcrumb-segment {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.breadcrumb-segment:last-child {
+  color: var(--text-primary, #e6e6e6);
+  font-weight: 500;
+}
+
+.breadcrumb-sep {
+  opacity: 0.45;
+  padding: 0 3px;
+  font-size: 11px;
+  flex-shrink: 0;
+}

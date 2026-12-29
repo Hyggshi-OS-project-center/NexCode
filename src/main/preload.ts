@@ -88,9 +88,16 @@ const api: ElectronAPI = {
   rename: (oldPath, newPath) => ipcRenderer.invoke('fs:rename', oldPath, newPath),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (settings) => ipcRenderer.invoke('settings:set', settings),
+  ensureSettingsJson: (scope, workspacePath) =>
+    ipcRenderer.invoke('settings:ensure-json', scope, workspacePath ?? null) as Promise<string>,
+  getWorkspaceSettings: (workspacePath) =>
+    ipcRenderer.invoke('settings:get-workspace', workspacePath ?? null) as Promise<Partial<AppSettings>>,
+  setWorkspaceSettings: (partial, workspacePath) =>
+    ipcRenderer.invoke('settings:set-workspace', partial, workspacePath ?? null) as Promise<Partial<AppSettings>>,
   minimizeWindow: () => ipcRenderer.send('window:minimize'),
   maximizeWindow: () => ipcRenderer.send('window:maximize'),
   closeWindow: () => ipcRenderer.send('window:close'),
+  newWindow: () => ipcRenderer.send('window:new'),
   isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
   showAboutWindow: () => ipcRenderer.send('window:showAbout'),
   showEasterEggWindow: () => ipcRenderer.send('window:showEasterEgg'),

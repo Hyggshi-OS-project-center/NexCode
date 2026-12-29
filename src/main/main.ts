@@ -96,6 +96,7 @@ interface NativeViteDevServer {
 }
 
 let mainWindow: BrowserWindow | null = null;
+const extraWindows = new Set<BrowserWindow>();
 let agentWindow: BrowserWindow | null = null;
 let crashMessageShown = false;
 let updateService: UpdateService | null = null;
@@ -211,9 +212,9 @@ function restrictTopLevelNavigation(window: BrowserWindow): void {
   });
 }
 
-function createWindow(): void {
+function createWindow(asExtra = false): BrowserWindow {
   const icon = resolveAppIcon();
-  mainWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: 1400,
     height: 900,
     minWidth: 900,
@@ -238,42 +239,48 @@ function createWindow(): void {
     },
   });
 
-  mainWindow.webContents.setZoomFactor(1);
-  restrictTopLevelNavigation(mainWindow);
+  if (!asExtra) {
+    mainWindow = win;
+  } else {
+    extraWindows.add(win);
+  }
+
+  win.webContents.setZoomFactor(1);
+  restrictTopLevelNavigation(win);
 
   let windowShown = false;
   const showMainWindow = (): void => {
-    if (windowShown || !mainWindow || mainWindow.isDestroyed()) return;
+    if (windowShown || win.isDestroyed()) return;
     windowShown = true;
     if (icon && process.platform === 'win32') {
-      mainWindow.setIcon(icon);
+      win.setIcon(icon);
     }
-    mainWindow.show();
+    win.show();
     // Tell the renderer the window is really visible so the splash screen's minimum
     // display time starts now (the renderer boots while the window is still hidden).
-    mainWindow.webContents
+    win.webContents
       .executeJavaScript(
         "window.__nexcodeWindowShown = Date.now(); window.dispatchEvent(new Event('nexcode:window-shown'));",
       )
       .catch(() => {});
   };
 
-  mainWindow.once('ready-to-show', showMainWindow);
+  win.once('ready-to-show', showMainWindow);
   // Safety net: never leave the user without a window if 'ready-to-show' doesn't fire.
   setTimeout(showMainWindow, 5000);
 
-  mainWindow.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+  win.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3) return; // -3 = ERR_ABORTED (navigation cancelled)
     appendCrashLog(`did-fail-load ${code} ${desc} ${url}`);
     console.error('[main] did-fail-load', code, desc, url);
     showMainWindow();
   });
 
-  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+  win.webContents.on('render-process-gone', (_e, details) => {
     appendCrashLog(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`);
     console.error('[main] render-process-gone', details);
     showMainWindow();
-    if (details.reason !== 'clean-exit' && mainWindow && !mainWindow.isDestroyed()) {
+    if (details.reason !== 'clean-exit' && !win.isDestroyed()) {
       dialog.showErrorBox(
         'NexCode renderer crashed',
         `Reason: ${details.reason} (exit code ${details.exitCode}).\nLog: ${getCrashLogPath()}`,
@@ -281,12 +288,14 @@ function createWindow(): void {
     }
   });
 
-  mainWindow.webContents.once('did-finish-load', () => {
-    sendPendingOpenPaths(() => mainWindow);
-    void updateService?.checkForUpdates(true);
-  });
+  if (!asExtra) {
+    win.webContents.once('did-finish-load', () => {
+      sendPendingOpenPaths(() => win);
+      void updateService?.checkForUpdates(true);
+    });
+  }
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  win.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
       if (['http:', 'https:', 'mailto:'].includes(parsed.protocol)) {
@@ -302,7 +311,7 @@ function createWindow(): void {
 
   // External sites are only embedded in the sandboxed BrowserView iframe.
   // Do not alter response protections on the app's top-level renderer.
-  mainWindow.webContents.session.webRequest.onHeadersReceived(
+  win.webContents.session.webRequest.onHeadersReceived(
     { urls: ['*://*/*'] },
     (details, callback) => {
       if (details.resourceType !== 'subFrame') {
@@ -329,11 +338,11 @@ function createWindow(): void {
     },
   );
 
-  mainWindow.webContents.on('before-input-event', (event, input) => {
+  win.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     const action = shortcutFromInput(input);
     if (!action) return;
-    mainWindow?.webContents.send('shortcut:trigger', action);
+    win.webContents.send('shortcut:trigger', action);
     event.preventDefault();
   });
   
@@ -344,8 +353,8 @@ function createWindow(): void {
         // started Vite on port 5173 — don't start a duplicate internal server.
         if (process.env.VITE_DEV_SERVER === '1') {
           const devUrl = 'http://localhost:5173';
-          if (!mainWindow?.isDestroyed()) {
-            await mainWindow.loadURL(devUrl);
+          if (!win.isDestroyed()) {
+            await win.loadURL(devUrl);
             console.log(`[Vite] Loaded external dev server: ${devUrl}`);
           }
           return;
@@ -357,24 +366,24 @@ function createWindow(): void {
         })();
         const server = await viteDevServer;
         const devUrl = server.resolvedUrls.local[0] ?? 'http://localhost:5173';
-        if (!mainWindow?.isDestroyed()) {
-          await mainWindow.loadURL(devUrl);
+        if (!win.isDestroyed()) {
+          await win.loadURL(devUrl);
           console.log(`[Vite] Loaded dev server: ${devUrl}`);
         }
       } catch (error) {
         console.error('[Vite] Failed to start dev server:', error);
         const rendererPath = path.join(__dirname, '../../dist/renderer/index.html');
         const hasStaticBuild = fs.existsSync(rendererPath);
-        if (hasStaticBuild && !mainWindow?.isDestroyed()) {
+        if (hasStaticBuild && !win.isDestroyed()) {
           try {
-            await mainWindow.loadFile(rendererPath);
+            await win.loadFile(rendererPath);
             console.log(`[Vite] Falling back to built renderer: ${rendererPath}`);
             return;
           } catch (fallbackError) {
             console.error('[Vite] Failed to load built renderer fallback:', fallbackError);
           }
         }
-        if (!hasStaticBuild && !mainWindow?.isDestroyed()) {
+        if (!hasStaticBuild && !win.isDestroyed()) {
           dialog.showErrorBox(
             'NexCode failed to start',
             'Could not start the Vite dev server and no built renderer was found at:\n' +
@@ -387,16 +396,19 @@ function createWindow(): void {
     })();
   } else {
     const rendererPath = path.join(__dirname, '../../dist/renderer/index.html');
-    void mainWindow.loadFile(rendererPath);
+    void win.loadFile(rendererPath);
   }
 
   if (isDev && process.env.NEXUS_DEVTOOLS === '1') {
-    mainWindow.webContents.openDevTools({ mode: 'detach' });
+    win.webContents.openDevTools({ mode: 'detach' });
   }
 
-  mainWindow.on('closed', () => {
-    mainWindow = null;
+  win.on('closed', () => {
+    if (!asExtra) mainWindow = null;
+    else extraWindows.delete(win);
   });
+
+  return win;
 }
 
 function resolveAgentRendererPath(): string | null {
@@ -485,7 +497,7 @@ app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return;
 
   updateService = new UpdateService(() => mainWindow);
-  registerIpcHandlers(() => mainWindow, updateService, () => [mainWindow, agentWindow, getAboutWindow(), getEasterEggWindow()]);
+  registerIpcHandlers(() => mainWindow, updateService, () => [mainWindow, ...extraWindows, agentWindow, getAboutWindow(), getEasterEggWindow()]);
 
   ipcMain.handle('fs:readFileBinary', async (event, filePath: string) => {
     if (!isTrustedIpcEvent(event, [mainWindow?.webContents, agentWindow?.webContents].filter(Boolean) as Electron.WebContents[])) {
@@ -524,6 +536,12 @@ app.whenReady().then(() => {
   });
   ipcMain.on('agent:open', (event) => {
     if (isTrustedIpcEvent(event, [mainWindow?.webContents].filter(Boolean) as Electron.WebContents[])) createOrFocusAgentWindow();
+  });
+  ipcMain.on('window:new', (event) => {
+    const trusted = [mainWindow, ...extraWindows]
+      .filter((w): w is BrowserWindow => Boolean(w && !w.isDestroyed()))
+      .map((w) => w.webContents);
+    if (isTrustedIpcEvent(event, trusted)) createWindow(true);
   });
   ipcMain.on('agent-window:minimize', (event) => {
     if (!isTrustedIpcEvent(event, [agentWindow?.webContents].filter(Boolean) as Electron.WebContents[])) return;

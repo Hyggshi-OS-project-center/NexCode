@@ -86,6 +86,16 @@ export class Explorer {
     this.mountEl.classList.add('hidden');
   }
 
+  clearFolder(): void {
+    this.rootPath = null;
+    this.expanded.clear();
+    this.childrenCache.clear();
+    this.gitDecorations.clear();
+    this.gitFolderDecorations.clear();
+    this.workspaceLabel.textContent = '';
+    this.showEmpty(true);
+  }
+
   async loadFolder(folderPath: string): Promise<void> {
     this.rootPath = folderPath;
     this.expanded.clear();

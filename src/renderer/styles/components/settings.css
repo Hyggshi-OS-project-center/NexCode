@@ -14,10 +14,113 @@
   display: none;
 }
 
+/* Root wrapper with VS Code-style top bar (Search + User/Workspace + Open JSON) */
+.stab-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+.stab-topbar {
+  padding: 14px 20px 0;
+  background: var(--bg-editor);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.stab-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.stab-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-input, rgba(255, 255, 255, 0.05));
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+
+.stab-search-input:focus {
+  border-color: var(--accent-primary, #4c8bf5);
+}
+
+.stab-open-json-btn {
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.stab-open-json-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.stab-scope-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.stab-scope-tab {
+  padding: 6px 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.stab-scope-tab:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.stab-scope-tab.active {
+  color: var(--text-primary);
+  border-bottom-color: var(--accent-primary, #4c8bf5);
+  font-weight: 600;
+}
+
+.stab-scope-tab:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.stab-scope-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding-bottom: 4px;
+}
+
+.stab-scope-hint code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  opacity: 0.9;
+}
+
 /* Two-column layout */
 .stab-layout {
   display: flex;
-  height: 100%;
+  flex: 1 1 0;
+  min-height: 0;
   overflow: hidden;
 }
 

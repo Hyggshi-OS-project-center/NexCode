@@ -53,6 +53,7 @@ export class TerminalModule {
   private onTerminalCwdDisplay?: (cwd: string) => void;
   private onOutput?: TerminalOutputHandler;
   private onMoment?: TerminalMomentHandler;
+  private onOpenLink?: (uri: string) => void;
   private activeView: TerminalPanelView = 'terminal';
   private resizeObserver: ResizeObserver | null = null;
   private isMaximized = false;
@@ -67,6 +68,7 @@ export class TerminalModule {
     onTerminalCwdDisplay?: (cwd: string) => void,
     onOutput?: TerminalOutputHandler,
     onMoment?: TerminalMomentHandler,
+    onOpenLink?: (uri: string) => void,
   ) {
     this.panel = document.getElementById(panelId)!;
     this.container = document.getElementById(containerId)!;
@@ -81,6 +83,7 @@ export class TerminalModule {
     this.onTerminalCwdDisplay = onTerminalCwdDisplay;
     this.onOutput = onOutput;
     this.onMoment = onMoment;
+    this.onOpenLink = onOpenLink;
 
     this.restoreSavedHeight();
     void this.initSystem();
@@ -361,7 +364,11 @@ export class TerminalModule {
 
     this.loadAddon(
       term,
-      new WebLinksAddon((_event, uri) => {
+      new WebLinksAddon((event, uri) => {
+        if (!event.shiftKey && this.onOpenLink && /^https?:\/\//i.test(uri)) {
+          this.onOpenLink(uri);
+          return;
+        }
         window.electronAPI.openExternal(uri).catch((err) => {
           console.warn('Failed to open link from terminal:', uri, err);
         });

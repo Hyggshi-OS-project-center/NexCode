@@ -96,6 +96,16 @@ export class TabManager {
               ? 'Settings'
               : path.startsWith('__nexcode_extension__/')
                 ? `Extension: ${path.slice('__nexcode_extension__/'.length).split('.').at(-1) ?? 'Details'}`
+                : path.startsWith('__nexcode_browser__:')
+                  ? (() => {
+                      const rawUrl = path.slice('__nexcode_browser__:'.length);
+                      try {
+                        const parsed = new URL(rawUrl);
+                        return parsed.host || rawUrl;
+                      } catch {
+                        return rawUrl;
+                      }
+                    })()
                 : virtualUntitledMatch
                   ? virtualUntitledMatch[1]
                   : untitledMatch

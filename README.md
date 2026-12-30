@@ -13,10 +13,11 @@
 [![License](https://hyggshi-badge.vercel.app/api/badge?message=MIT&label=License&color=3b82f6)](LICENSE)
 [![license Hyggshi OS License v1.3](https://hyggshi-badge.vercel.app/api/badge?message=HOSL+1.3&label=license&color=3b82f6)](license)
 [![Platform](https://hyggshi-badge.vercel.app/api/badge?message=Windows+%7C+Linux&label=platform&color=22b5d3)](https://github.com/Hyggshi-OS-project-center/NexCode/releases)
-[![Built with Electron](https://hyggshi-badge.vercel.app/api/badge?message=Electron+43.8.7&label=Built+with&color=6366f1&labelColor=0f172a&style=plastic&icon=electron&animation=gradient-shift)](https://www.electronjs.org/)
-[![TypeScript](https://hyggshi-badge.vercel.app/api/badge?message=5.x&label=TypeScript&color=6366f1&labelColor=0f172a&style=plastic&icon=typescript&animation=gradient-shift)](https://www.typescriptlang.org/)
-[![Vite](https://hyggshi-badge.vercel.app/api/badge?message=8.3.5&label=Vite&color=6366f1&labelColor=0f172a&style=plastic&icon=vite&animation=gradient-shift)](https://vitejs.dev/)
-[![Monaco Editor](https://hyggshi-badge.vercel.app/api/badge?message=0.55.x&label=monaco+editor&color=6366f1&labelColor=0f172a&style=plastic&animation=gradient-shift)](https://microsoft.github.io/monaco-editor/)
+[![Built with Electron](https://hyggshi-badge.vercel.app/api/badge?message=Electron+45.8.2&label=Built+with&color=6366f1&labelColor=0f172a&style=plastic&icon=electron&animation=gradient-shift)](https://www.electronjs.org/)
+![Node.js](https://hyggshi-badge.vercel.app/api/badge?message=25.9.13&label=Node.js&color=22c55e&labelColor=0c5527&style=plastic&icon=nodejs&animation=gradient-shift)
+[![TypeScript](https://hyggshi-badge.vercel.app/api/badge?message=7.1.2&label=TypeScript&color=6366f1&labelColor=0f172a&style=plastic&icon=typescript&animation=gradient-shift)](https://www.typescriptlang.org/)
+[![Vite](https://hyggshi-badge.vercel.app/api/badge?message=8.4.6&label=Vite&color=6366f1&labelColor=0f172a&style=plastic&icon=vite&animation=gradient-shift)](https://vitejs.dev/)
+[![Monaco Editor](https://hyggshi-badge.vercel.app/api/badge?message=0.58.x&label=monaco+editor&color=6366f1&labelColor=0f172a&style=plastic&animation=gradient-shift)](https://microsoft.github.io/monaco-editor/)
 
 [![Stars](https://hyggshi-badge.vercel.app/api/github/stars/Hyggshi-OS-project-center/NexCode?style=plastic&color=6366f1&labelColor=0f172a&animation=gradient-shift&icon=star)](https://github.com/Hyggshi-OS-project-center/NexCode/stargazers)
 [![Forks](https://hyggshi-badge.vercel.app/api/github/forks/Hyggshi-OS-project-center/NexCode?style=plastic&color=6366f1&labelColor=0f172a&animation=gradient-shift&icon=gitfork)](https://github.com/Hyggshi-OS-project-center/NexCode/forks)
@@ -169,11 +170,11 @@ The CLI reuses the AI provider and API key configured in NexCode IDE. Run `nexco
 
 | Layer | Technology |
 |---|---|
-| **Desktop Shell** | [Electron 37](https://www.electronjs.org/) |
-| **Language** | [TypeScript 5.8](https://www.typescriptlang.org/) |
-| **Build Tool / Bundler** | [Vite 6](https://vitejs.dev/) |
-| **Editor Engine** | [Monaco Editor 0.55](https://microsoft.github.io/monaco-editor/) |
-| **Terminal Emulator** | [xterm.js 5.5](https://xtermjs.org/) + `node-pty` |
+| **Desktop Shell** | [Electron 45.8.2](https://www.electronjs.org/) |
+| **Language** | [TypeScript 7.1.2](https://www.typescriptlang.org/) |
+| **Build Tool / Bundler** | [Vite 8.4.6](https://vitejs.dev/) |
+| **Editor Engine** | [Monaco Editor 0.58.x](https://microsoft.github.io/monaco-editor/) |
+| **Terminal Emulator** | [xterm.js 6.0.0](https://xtermjs.org/) + `node-pty` |
 | **Packaging** | [electron-builder 25](https://www.electron.build/) |
 
 ---

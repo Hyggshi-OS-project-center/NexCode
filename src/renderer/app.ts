@@ -2,7 +2,7 @@
  * NexCode IDE — renderer entry point orchestrating all UI modules.
  */
 import './monaco-setup';
-import type { AiAgentAction, AppSettings, AppTheme, FileStatResult, MarketplaceExtensionDetails, MarketplaceExtensionResult, MediaKind, OpenPathsPayload, ReadFileForEditorResult } from '../shared/types';
+import type { AiAgentAction, AppSettings, AppTheme, FileStatResult, MarketplaceExtensionDetails, MarketplaceExtensionResult, OpenPathsPayload, ReadFileForEditorResult } from '../shared/types';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import { EditorManager } from './modules/editor/EditorManager';
 import { EditorIdleEasterEgg } from './modules/editor/EditorIdleEasterEgg';
@@ -12,7 +12,6 @@ import { NotebookViewer } from './modules/editor/NotebookViewer';
 import { registerPackageJsonScriptCodeLens } from './modules/editor/packageJsonScripts';
 import { EditorBanner } from './modules/editor/EditorBanner';
 import { UntitledEditorHint } from './modules/editor/UntitledEditorHint';
-import { hasManyInvisibleCharacters } from './utils/textAnalysis';
 import { Explorer } from './modules/explorer/Explorer';
 import { TabManager } from './modules/tabs/TabManager';
 import { TabBrowser } from './modules/tabs/TabBrowser';
@@ -33,7 +32,7 @@ import { VsixExtensionStore } from './modules/plugin/VsixExtensionStore';
 import { pickWebExtensionFile } from './modules/plugin/webExtensionStorage';
 import { mountExtHostWebview } from './modules/plugin/ExtHostWebviewBridge';
 import { ExtensionMarketplaceView } from './modules/plugin/ExtensionMarketplaceView';
-import { renderFileIconTabHtml, setActiveIconTheme } from './utils/fileIcons';
+import { setActiveIconTheme } from './utils/fileIcons';
 import { KeyboardShortcuts } from './modules/keyboard/KeyboardShortcuts';
 import type { ShortcutAction } from '../shared/shortcuts';
 import { getRunSpec, type RunSpec } from './utils/runCommand';
@@ -59,7 +58,6 @@ import { UpdateController } from './modules/update/UpdateController';
 import { Debugger as NexDebugger } from './modules/debug/Debugger';
 import {
   RELEASE_NOTES_STORAGE_KEY,
-  RELEASE_NOTES_TAB_PATH,
   ReleaseNotesView,
 } from './modules/releaseNotes/ReleaseNotesView';
 import splashImageRandom1Url from '@icons/loading/my-splash-Random1.webp?url';
@@ -76,6 +74,13 @@ import { SessionManager } from './modules/session/SessionManager';
 
 import { installBrowserElectronAPI } from './platform/browserElectronAPI';
 import { DocumentStore } from './services/DocumentStore';
+import { EditorViewSwitcher } from './workbench/editor/EditorViewSwitcher';
+import { CommandPalette, type Command } from './workbench/quickaccess/CommandPalette';
+import { LanguagePicker } from './workbench/quickaccess/LanguagePicker';
+import { EditorPicker } from './workbench/quickaccess/EditorPicker';
+import { QuickAccess } from './workbench/quickaccess/QuickAccess';
+import { escapeHtml } from './utils/escapeHtml';
+import { isUntitledFilePath, isVirtualUntitledPath } from './utils/documentPaths';
 import { NotificationCenter } from './workbench/notifications/NotificationCenter';
 import { SidebarResizers } from './workbench/layout/SidebarResizers';
 
@@ -101,7 +106,6 @@ class NexusApp {
   private gitRefreshTimer: number | null = null;
   private gitRefreshDebounce: number | null = null;
   private checkingFileChanges = false;
-  private unicodeHighlightDisabled = false;
   /** Temporarily prevents auto-save while the unsaved changes dialog is showing */
   private autoSaveSuspended = false;
   private sessionManager = new SessionManager();
@@ -110,8 +114,11 @@ class NexusApp {
   private sidebarResizers = new SidebarResizers(() => this.editor.layout());
   private hasCommandLineOpenPaths = false;
   private openCommandPalette: () => void = () => {};
-  private dismissedUntitledHints = new Set<string>();
   private untitledHint!: UntitledEditorHint;
+  private views!: EditorViewSwitcher;
+  private languagePicker!: LanguagePicker;
+  private editorPicker!: EditorPicker;
+  private quickAccess!: QuickAccess;
   private extensionDetails = new Map<
     string,
     {
@@ -145,7 +152,6 @@ class NexusApp {
   private updates!: UpdateController;
   private mdPreview!: MarkdownPreview;
   private notebookViewer!: NotebookViewer;
-  private notebookRawFiles = new Set<string>();
   private releaseNotes!: ReleaseNotesView;
   private renameService!: RenameService;
   private diffEditor!: DiffEditor;
@@ -235,12 +241,12 @@ class NexusApp {
       this.binaryView = new BinaryFileView('editor-container');
       this.editorBanner = new EditorBanner('editor-container');
       this.untitledHint = new UntitledEditorHint('editor-container', {
-        onSelectLanguage: () => this.openLanguagePicker(),
-        onOpenMarkdownEditor: () => this.openUntitledAsMarkdown(),
-        onOpenWithAnotherEditor: () => this.openEditorPicker(),
+        onSelectLanguage: () => this.languagePicker.open(),
+        onOpenMarkdownEditor: () => this.views.openUntitledAsMarkdown(),
+        onOpenWithAnotherEditor: () => this.editorPicker.open(),
         onDismiss: () => {
           const active = this.tabs.getActivePath();
-          if (active) this.dismissedUntitledHints.add(active);
+          if (active) this.views.dismissUntitledHint(active);
           this.editor.focus();
         },
       });
@@ -254,8 +260,7 @@ class NexusApp {
       this.notebookViewer.onViewRaw(() => {
         const active = this.tabs.getActivePath();
         if (active && /\.ipynb$/i.test(active)) {
-          this.notebookRawFiles.add(active);
-          this.editor.show();
+          this.views.showNotebookSource(active);
         }
       });
       this.releaseNotes = new ReleaseNotesView('editor-container');
@@ -272,7 +277,7 @@ class NexusApp {
           this.releaseNotes.isReleaseNotesPath(path) ||
           path === WELCOME_TAB_PATH ||
           path.startsWith('__nexcode_extension__/') ||
-          this.isVirtualUntitledPath(path),
+          isVirtualUntitledPath(path),
         getParentPath: (path) => {
           const lastSlash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
           return lastSlash >= 0 ? path.substring(0, lastSlash) : '';
@@ -375,7 +380,7 @@ class NexusApp {
           if (moment === 'legacySplash2025') this.moments.showLegacySplashEnabled();
         },
         (uri) => {
-          this.openUrlInBrowser(uri);
+          this.views.openUrlInBrowser(uri);
         },
       );
       registerPackageJsonScriptCodeLens((scriptName) => {
@@ -463,6 +468,53 @@ class NexusApp {
       // Initialize integrated debugger
       this.debuggerModule = new NexDebugger('panel-debug', this.editor, this.terminal);
 
+      this.views = new EditorViewSwitcher({
+        editor: this.editor,
+        tabs: this.tabs,
+        statusBar: this.statusBar,
+        welcome: this.welcome,
+        binaryView: this.binaryView,
+        browserView: this.browserView,
+        editorBanner: this.editorBanner,
+        untitledHint: this.untitledHint,
+        mdPreview: this.mdPreview,
+        notebookViewer: this.notebookViewer,
+        releaseNotes: this.releaseNotes,
+        docs: this.docs,
+        getSettings: () => this.settings,
+        getWorkspacePath: () => this.workspacePath,
+        hideInactiveDiff: () => this.hideInactiveGitDiff(),
+        showExtensionPage: (path) => this.showExtensionDetailsTab(path),
+        refreshOutline: () => this.refreshOutline(),
+        openAsText: (path) => this.openFile(path, true),
+        trackFileOnDisk: (path) => this.updateFileSnapshot(path),
+      });
+
+      this.languagePicker = new LanguagePicker({ editor: this.editor, statusBar: this.statusBar });
+      this.editorPicker = new EditorPicker({
+        editor: this.editor,
+        tabs: this.tabs,
+        statusBar: this.statusBar,
+        mdPreview: this.mdPreview,
+        browserView: this.browserView,
+        binaryView: this.binaryView,
+        untitledHint: this.untitledHint,
+        dismissUntitledHint: (path) => this.views.dismissUntitledHint(path),
+        openLanguagePicker: () => this.languagePicker.open(),
+      });
+      this.quickAccess = new QuickAccess({
+        tabs: this.tabs,
+        getWorkspacePath: () => this.workspacePath,
+        getRecentFiles: () => this.refreshRecentFiles(),
+        openFile: (path) => this.openFile(path),
+        pickFile: () => this.pickFile(),
+        showCommands: () => this.openCommandPalette(),
+        showPanel: (panel) => this.showSidebarPanel(panel),
+        openColorThemePicker: () => this.openColorThemePicker(),
+        startDebugging: () => this.debuggerModule.start(),
+        focusEditor: () => this.editor?.focus(),
+      });
+
       const SETTINGS_PATH = '__nexcode_settings__';
 
       this.tabs.on('select', (path) => {
@@ -486,7 +538,7 @@ class NexusApp {
           // Hide settings view, restore Monaco
           document.getElementById('settings-view')?.classList.add('hidden');
           document.getElementById('editor-split-root')!.style.display = '';
-          void this.switchToFile(path);
+          void this.views.switchToFile(path);
         }
         this.syncSessionState();
       });
@@ -515,7 +567,7 @@ class NexusApp {
 
       splash.setStatus('Checking for updates…');
       void this.showSidebarPanel('explorer');
-      this.updateViewState();
+      this.views.updateViewState();
 
       // Hot Exit / Session Restore: Restore previous workspace, open tabs, and unsaved drafts
       if (!this.hasCommandLineOpenPaths) {
@@ -611,7 +663,7 @@ class NexusApp {
       this.mdPreview.toggle(content, filename, path);
       requestAnimationFrame(() => this.editor.layout());
     });
-    document.getElementById('titlebar-path')?.addEventListener('click', () => void this.openQuickAccess());
+    document.getElementById('titlebar-path')?.addEventListener('click', () => void this.quickAccess.open());
     document.getElementById('titlebar-btn-agent')?.addEventListener('click', () => window.electronAPI.openAgent());
 
     document.querySelectorAll('.activity-item').forEach((btn) => {
@@ -971,7 +1023,7 @@ class NexusApp {
         return [
           {
             label: 'Welcome',
-            action: () => this.openWelcome(),
+            action: () => this.views.openWelcome(),
           },
           { separator: true },
           {
@@ -980,7 +1032,7 @@ class NexusApp {
           },
           {
             label: "What's New",
-            action: () => void this.openReleaseNotes(),
+            action: () => void this.views.openReleaseNotes(),
           },
           { separator: true },
           {
@@ -1726,14 +1778,14 @@ class NexusApp {
     let html = '';
     byFile.forEach((markers, filePath) => {
       const filename = filePath.split(/[\\/]/).pop() ?? filePath;
-      html += `<div class="problems-file-label" title="${this.escapeHtml(filePath)}"><span>${this.escapeHtml(filename)}</span><span class="problems-file-count">${markers.length}</span></div>`;
+      html += `<div class="problems-file-label" title="${escapeHtml(filePath)}"><span>${escapeHtml(filename)}</span><span class="problems-file-count">${markers.length}</span></div>`;
       for (const m of markers) {
         const severity = m.severity === 8 ? 'error' : m.severity === 4 ? 'warning' : 'info';
         const icon = severity === 'error' ? '✖' : severity === 'warning' ? '⚠' : 'ℹ';
-        const source = m.source ? `<span class="problem-source">${this.escapeHtml(m.source)}</span>` : '';
-        html += `<div class="problem-row" data-path="${this.escapeHtml(filePath)}" data-line="${m.startLineNumber}" data-col="${m.startColumn}">
+        const source = m.source ? `<span class="problem-source">${escapeHtml(m.source)}</span>` : '';
+        html += `<div class="problem-row" data-path="${escapeHtml(filePath)}" data-line="${m.startLineNumber}" data-col="${m.startColumn}">
           <span class="problem-icon ${severity}">${icon}</span>
-          <span class="problem-message" title="${this.escapeHtml(m.message)}">${this.escapeHtml(m.message)}</span>
+          <span class="problem-message" title="${escapeHtml(m.message)}">${escapeHtml(m.message)}</span>
           ${source}
           <span class="problem-location">[${m.startLineNumber}, ${m.startColumn}]</span>
         </div>`;
@@ -1755,10 +1807,6 @@ class NexusApp {
         }
       });
     });
-  }
-
-  private escapeHtml(s: string): string {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
   /**
@@ -1787,7 +1835,7 @@ class NexusApp {
           </div>
           <div class="cmd-approval-body">
             <p class="cmd-approval-desc">The AI agent wants to run this command:</p>
-            <pre class="cmd-approval-code">${this.escapeHtml(command)}</pre>
+            <pre class="cmd-approval-code">${escapeHtml(command)}</pre>
           </div>
           <div class="cmd-approval-actions">
             <label class="cmd-approval-auto-label">
@@ -1830,13 +1878,7 @@ class NexusApp {
    * Searchable list of all IDE actions.
    */
   private bindCommandPalette(): void {
-    const overlay = document.getElementById('command-palette')!;
-    const input = document.getElementById('command-palette-input') as HTMLInputElement;
-    const list = document.getElementById('command-palette-list')!;
-
-    if (!overlay || !input || !list) return;
-
-    const commands: { label: string; shortcut?: string; action: () => void }[] = [
+    const commands: Command[] = [
       { label: 'Open File…', shortcut: 'Ctrl+O', action: () => void this.pickFile() },
       { label: 'Open Folder…', shortcut: 'Ctrl+Shift+O', action: () => void this.openFolder() },
       { label: 'New File', shortcut: 'Ctrl+N', action: () => void this.newUntitledFile() },
@@ -1861,11 +1903,11 @@ class NexusApp {
       { label: 'Settings', shortcut: 'Ctrl+,', action: () => void this.showSidebarPanel('settings') },
       { label: 'Toggle Sidebar', action: () => { document.querySelector('.app-shell')?.classList.toggle('sidebar-collapsed'); this.sidebarResizers.sync(); } },
       { label: 'Toggle Markdown Preview', action: () => { const p = this.tabs.getActivePath(); if (p) { const c = this.editor.getContent(p) ?? ''; const f = p.split(/[\/\\]/).pop() ?? ''; this.mdPreview.toggle(c, f, p); } } },
-      { label: 'Change Language Mode', shortcut: 'Ctrl+K M', action: () => this.openLanguagePicker() },
+      { label: 'Change Language Mode', shortcut: 'Ctrl+K M', action: () => this.languagePicker.open() },
       { label: 'Preferences: Color Theme', action: () => this.openColorThemePicker() },
       { label: 'Extension Marketplace', action: () => void this.openExtensionMarketplace() },
       { label: 'Extensions: Install from VSIX...', action: () => void this.installExtensionFromDialog() },
-      { label: "What's New", action: () => void this.openReleaseNotes() },
+      { label: "What's New", action: () => void this.views.openReleaseNotes() },
       { label: 'About NexCode IDE', action: () => void this.showAbout() },
       { label: 'Toggle Developer Tools', shortcut: 'F12', action: () => window.electronAPI.toggleDevtools() },
       { label: 'Zoom In', action: () => void this.editor.runEditorAction('editor.action.fontZoomIn') },
@@ -1877,693 +1919,12 @@ class NexusApp {
       { label: 'Step Over', shortcut: 'F10', action: () => this.debuggerModule.stepOver() },
     ];
 
-    let activeIdx = -1;
-    let filtered = commands;
-
-    const close = () => {
-      overlay.classList.add('hidden');
-      input.value = '';
-      activeIdx = -1;
-    };
-
-    const open = () => {
-      overlay.classList.remove('hidden');
-      input.value = '';
-      activeIdx = -1;
-      renderList(commands);
-      requestAnimationFrame(() => input.focus());
-    };
-    this.openCommandPalette = open;
-
-    const renderList = (items: typeof commands) => {
-      filtered = items;
-      activeIdx = items.length > 0 ? 0 : -1;
-      list.innerHTML = items.length === 0
-        ? '<div class="command-palette-no-results">No commands match</div>'
-        : items.map((cmd, i) => `
-          <div class="command-palette-item${i === 0 ? ' active' : ''}" data-index="${i}">
-            <span class="command-palette-item-label">${this.escapeHtml(cmd.label)}</span>
-            ${cmd.shortcut ? `<span class="command-palette-item-shortcut">${cmd.shortcut}</span>` : ''}
-          </div>`).join('');
-
-      list.querySelectorAll<HTMLElement>('.command-palette-item').forEach((el) => {
-        el.addEventListener('mouseenter', () => {
-          const idx = Number(el.dataset.index);
-          setActive(idx);
-        });
-        el.addEventListener('click', () => {
-          const idx = Number(el.dataset.index);
-          close();
-          filtered[idx]?.action();
-        });
-      });
-    };
-
-    const setActive = (idx: number) => {
-      const items = list.querySelectorAll<HTMLElement>('.command-palette-item');
-      items.forEach((el, i) => el.classList.toggle('active', i === idx));
-      activeIdx = idx;
-      const active = items[idx];
-      active?.scrollIntoView({ block: 'nearest' });
-    };
-
-    input.addEventListener('input', () => {
-      const q = input.value.trim().toLowerCase();
-      const matches = q ? commands.filter((c) => c.label.toLowerCase().includes(q)) : commands;
-      renderList(matches);
+    const palette = new CommandPalette(commands, {
+      openQuickAccess: () => void this.quickAccess.open(),
+      openLanguagePicker: () => this.languagePicker.open(),
     });
-
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { close(); e.preventDefault(); return; }
-      if (e.key === 'Enter') {
-        if (activeIdx >= 0 && filtered[activeIdx]) {
-          const action = filtered[activeIdx].action;
-          close();
-          action();
-        }
-        e.preventDefault();
-        return;
-      }
-      if (e.key === 'ArrowDown') { setActive(Math.min(activeIdx + 1, filtered.length - 1)); e.preventDefault(); }
-      if (e.key === 'ArrowUp') { setActive(Math.max(activeIdx - 1, 0)); e.preventDefault(); }
-    });
-
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-
-    // Ctrl+Shift+P to open command palette; Ctrl+K M chord for language picker
-    let waitingForChordK = false;
-    let chordTimer: number | null = null;
-    document.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'P') {
-        e.preventDefault();
-        e.stopPropagation();
-        overlay.classList.contains('hidden') ? open() : close();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
-        e.preventDefault();
-        e.stopPropagation();
-        void this.openQuickAccess();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
-        waitingForChordK = true;
-        if (chordTimer !== null) window.clearTimeout(chordTimer);
-        chordTimer = window.setTimeout(() => { waitingForChordK = false; }, 1500);
-        return;
-      }
-      if (waitingForChordK && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'm') {
-        waitingForChordK = false;
-        if (chordTimer !== null) window.clearTimeout(chordTimer);
-        e.preventDefault();
-        e.stopPropagation();
-        this.openLanguagePicker();
-        return;
-      }
-      if (waitingForChordK && e.key !== 'Control' && e.key !== 'Meta' && e.key !== 'Shift') {
-        waitingForChordK = false;
-        if (chordTimer !== null) window.clearTimeout(chordTimer);
-      }
-      if (e.key === 'Escape' && !overlay.classList.contains('hidden')) {
-        close();
-        e.preventDefault();
-      }
-    });
-  }
-
-  private async openQuickAccess(): Promise<void> {
-    document.getElementById('quick-access-dialog')?.remove();
-
-    type QuickAccessItem = {
-      kind: 'action' | 'file';
-      label: string;
-      hint?: string;
-      keys?: string[];
-      meta?: string;
-      iconHtml?: string;
-      searchText: string;
-      action: () => void;
-    };
-
-    const actions: QuickAccessItem[] = [
-      {
-        kind: 'action',
-        label: 'Go to File',
-        keys: ['Ctrl', 'P'],
-        searchText: 'go to file open quick access',
-        action: () => void this.pickFile(),
-      },
-      {
-        kind: 'action',
-        label: 'Show and Run Commands',
-        hint: '>',
-        keys: ['Ctrl', 'Shift', 'P'],
-        searchText: 'show and run commands palette >',
-        action: () => this.openCommandPalette(),
-      },
-      {
-        kind: 'action',
-        label: 'Search for Text',
-        hint: '%',
-        searchText: 'search for text find in workspace %',
-        action: () => void this.showSidebarPanel('search'),
-      },
-      {
-        kind: 'action',
-        label: 'Open Quick Chat',
-        keys: ['Ctrl', 'Shift', 'Alt', 'L'],
-        searchText: 'open quick chat ai assistant',
-        action: () => void this.showSidebarPanel('chat'),
-      },
-      {
-        kind: 'action',
-        label: 'Preferences: Color Theme',
-        hint: 'theme',
-        searchText: 'preferences color theme select theme catppuccin',
-        action: () => this.openColorThemePicker(),
-      },
-      {
-        kind: 'action',
-        label: 'Start Debugging',
-        hint: 'debug',
-        searchText: 'start debugging run debug f5',
-        action: () => this.debuggerModule.start(),
-      },
-    ];
-
-    const workspaceNorm = this.workspacePath?.replace(/\\/g, '/').replace(/\/+$/, '') ?? '';
-    const relLabel = (fullPath: string): string => {
-      const norm = fullPath.replace(/\\/g, '/');
-      if (workspaceNorm && norm.startsWith(`${workspaceNorm}/`)) {
-        const rel = norm.slice(workspaceNorm.length + 1);
-        const lastSlash = rel.lastIndexOf('/');
-        return lastSlash >= 0 ? rel.slice(0, lastSlash) : '';
-      }
-      return '';
-    };
-
-    const seenPaths = new Set<string>();
-    const recentItems: QuickAccessItem[] = [];
-
-    // Open tabs first (matching VS Code's recently opened section)
-    for (const tab of this.tabs.getTabs()) {
-      if (tab.path === WELCOME_TAB_PATH) continue;
-      if (seenPaths.has(tab.path)) continue;
-      seenPaths.add(tab.path);
-      const folderHint = tab.path.startsWith('__nexcode_extension__/') || tab.path.startsWith('untitled:') || tab.path === '__nexcode_settings__'
-        ? ''
-        : relLabel(tab.path);
-      recentItems.push({
-        kind: 'file',
-        label: tab.name,
-        hint: folderHint,
-        meta: recentItems.length === 0 ? 'recently opened' : undefined,
-        iconHtml: renderFileIconTabHtml(tab.name),
-        searchText: `${tab.name} ${tab.path}`,
-        action: () => this.tabs.setActive(tab.path),
-      });
-    }
-
-    const recentPaths = await this.refreshRecentFiles();
-    for (const fullPath of recentPaths) {
-      if (seenPaths.has(fullPath)) continue;
-      seenPaths.add(fullPath);
-      const name = basename(fullPath);
-      recentItems.push({
-        kind: 'file',
-        label: name,
-        hint: relLabel(fullPath),
-        meta: recentItems.length === 0 ? 'recently opened' : undefined,
-        iconHtml: renderFileIconTabHtml(name),
-        searchText: `${name} ${fullPath}`,
-        action: () => void this.openFile(fullPath),
-      });
-    }
-
-    const overlay = document.createElement('div');
-    overlay.id = 'quick-access-dialog';
-    overlay.className = 'quick-access-overlay';
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-label', 'Open Quick Access');
-    overlay.innerHTML = `
-      <div class="quick-access-box">
-        <div class="quick-access-input-row">
-          <input
-            type="text"
-            class="quick-access-input"
-            placeholder="Search files by name (append : to go to line or @ to go to symbol), or paste a link"
-            spellcheck="false"
-            autocomplete="off"
-            aria-label="Open Quick Access"
-          />
-        </div>
-        <div class="quick-access-list" role="listbox"></div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-
-    const input = overlay.querySelector<HTMLInputElement>('.quick-access-input')!;
-    const list = overlay.querySelector<HTMLElement>('.quick-access-list')!;
-    let visibleItems: QuickAccessItem[] = [];
-    let activeIdx = 0;
-
-    const close = () => {
-      overlay.remove();
-    };
-
-    const runItem = (index: number) => {
-      const item = visibleItems[index];
-      close();
-      item?.action();
-    };
-
-    const setActive = (idx: number) => {
-      const rows = list.querySelectorAll<HTMLElement>('.quick-access-item');
-      rows.forEach((row, i) => row.classList.toggle('active', i === idx));
-      activeIdx = idx;
-      rows[idx]?.scrollIntoView({ block: 'nearest' });
-    };
-
-    const renderRow = (item: QuickAccessItem, idx: number): string => {
-      const keysHtml = item.keys?.length
-        ? `<span class="quick-access-keys">${item.keys
-            .map((k) => `<kbd>${this.escapeHtml(k)}</kbd>`)
-            .join('<span class="quick-access-key-sep">+</span>')}</span>`
-        : '';
-      const metaHtml = item.meta
-        ? `<span class="quick-access-item-meta">${this.escapeHtml(item.meta)}</span>`
-        : '';
-      const iconHtml = item.iconHtml
-        ? `<span class="quick-access-item-icon">${item.iconHtml}</span>`
-        : '';
-      const hintHtml = item.hint
-        ? `<span class="quick-access-item-hint">${this.escapeHtml(item.hint)}</span>`
-        : '';
-
-      return `
-        <div class="quick-access-item${idx === 0 ? ' active' : ''}" data-index="${idx}" role="option" aria-selected="${idx === 0}">
-          <span class="quick-access-item-left">
-            ${iconHtml}
-            <span class="quick-access-item-label">${this.escapeHtml(item.label)}</span>
-            ${hintHtml}
-          </span>
-          ${keysHtml}${metaHtml}
-        </div>`;
-    };
-
-    const render = (rawQuery: string) => {
-      const trimmed = rawQuery.trim();
-      const q = trimmed.toLowerCase();
-
-      const matchedActions = q
-        ? actions.filter((item) => item.searchText.toLowerCase().includes(q) || item.label.toLowerCase().includes(q))
-        : actions;
-      const matchedFiles = q
-        ? recentItems.filter((item) => item.searchText.toLowerCase().includes(q))
-        : recentItems;
-
-      visibleItems = [...matchedActions, ...matchedFiles];
-      activeIdx = visibleItems.length > 0 ? 0 : -1;
-
-      if (visibleItems.length === 0) {
-        list.innerHTML = '<div class="quick-access-empty">No matching results</div>';
-        return;
-      }
-
-      const parts: string[] = [];
-      let idx = 0;
-      for (const item of matchedActions) {
-        parts.push(renderRow(item, idx++));
-      }
-      if (matchedActions.length > 0 && matchedFiles.length > 0) {
-        parts.push('<div class="quick-access-separator" role="separator"></div>');
-      }
-      for (const item of matchedFiles) {
-        parts.push(renderRow(item, idx++));
-      }
-      list.innerHTML = parts.join('');
-
-      list.querySelectorAll<HTMLElement>('.quick-access-item').forEach((row) => {
-        row.addEventListener('mouseenter', () => setActive(Number(row.dataset.index)));
-        row.addEventListener('click', () => runItem(Number(row.dataset.index)));
-      });
-    };
-
-    input.addEventListener('input', () => {
-      const value = input.value;
-      if (value === '>') {
-        close();
-        this.openCommandPalette();
-        return;
-      }
-      if (value === '%') {
-        close();
-        void this.showSidebarPanel('search');
-        return;
-      }
-      render(value);
-    });
-
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close();
-        this.editor?.focus();
-        return;
-      }
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        const trimmed = input.value.trim().toLowerCase();
-        if (trimmed === 'theme') {
-          close();
-          this.openColorThemePicker();
-          return;
-        }
-        if (trimmed === 'debug') {
-          close();
-          this.debuggerModule.start();
-          return;
-        }
-        if (activeIdx >= 0) runItem(activeIdx);
-        return;
-      }
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setActive(Math.min(activeIdx + 1, visibleItems.length - 1));
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setActive(Math.max(activeIdx - 1, 0));
-      }
-    });
-
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) {
-        close();
-        this.editor?.focus();
-      }
-    });
-
-    render('');
-    requestAnimationFrame(() => input.focus());
-  }
-
-  private openLanguagePicker(): void {
-    const model = this.editor.getActiveModel();
-    if (!model) return;
-    const activeLang = model.getLanguageId();
-    const languages = this.editor.getAvailableLanguages();
-
-    let overlay = document.getElementById('language-picker');
-    if (overlay) {
-      overlay.remove();
-    }
-
-    overlay = document.createElement('div');
-    overlay.id = 'language-picker';
-    overlay.className = 'command-palette';
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-label', 'Select Language Mode');
-    overlay.innerHTML = `
-      <div class="command-palette-box">
-        <div class="command-palette-input-row">
-          <span class="command-palette-prefix">{}</span>
-          <input type="text" id="language-picker-input" placeholder="Select language mode…" spellcheck="false" autocomplete="off" aria-label="Language search" />
-        </div>
-        <div id="language-picker-list" role="listbox"></div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-
-    const input = overlay.querySelector<HTMLInputElement>('#language-picker-input')!;
-    const list = overlay.querySelector<HTMLElement>('#language-picker-list')!;
-    let filtered = languages;
-    let activeIdx = 0;
-
-    const close = () => {
-      overlay?.remove();
-      this.editor.focus();
-    };
-
-    const choose = (langId: string) => {
-      this.editor.setActiveLanguage(langId);
-      this.statusBar.setLanguage(langId);
-      const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
-      if (previewBtn && langId === 'markdown') previewBtn.style.display = '';
-      close();
-    };
-
-    const setActive = (idx: number) => {
-      const items = list.querySelectorAll<HTMLElement>('.command-palette-item');
-      items.forEach((el, i) => el.classList.toggle('active', i === idx));
-      activeIdx = idx;
-      items[idx]?.scrollIntoView({ block: 'nearest' });
-    };
-
-    const renderList = (items: typeof languages) => {
-      filtered = items;
-      activeIdx = items.length > 0 ? 0 : -1;
-      list.innerHTML = items.length === 0
-        ? '<div class="command-palette-no-results">No languages match</div>'
-        : items.map((lang, i) => `
-          <div class="command-palette-item${i === 0 ? ' active' : ''}" data-index="${i}">
-            <span class="command-palette-item-label">${this.escapeHtml(lang.label)}</span>
-            <span class="command-palette-item-shortcut">${this.escapeHtml(lang.id === activeLang ? `${lang.id} (current)` : lang.id)}</span>
-          </div>`).join('');
-
-      list.querySelectorAll<HTMLElement>('.command-palette-item').forEach((el) => {
-        el.addEventListener('mouseenter', () => setActive(Number(el.dataset.index)));
-        el.addEventListener('click', () => {
-          const lang = filtered[Number(el.dataset.index)];
-          if (lang) choose(lang.id);
-        });
-      });
-    };
-
-    input.addEventListener('input', () => {
-      const q = input.value.trim().toLowerCase();
-      renderList(
-        q
-          ? languages.filter((l) => l.label.toLowerCase().includes(q) || l.id.toLowerCase().includes(q))
-          : languages,
-      );
-    });
-
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { close(); e.preventDefault(); return; }
-      if (e.key === 'Enter') {
-        const lang = filtered[activeIdx];
-        if (lang) choose(lang.id);
-        e.preventDefault();
-        return;
-      }
-      if (e.key === 'ArrowDown') { setActive(Math.min(activeIdx + 1, filtered.length - 1)); e.preventDefault(); }
-      if (e.key === 'ArrowUp') { setActive(Math.max(activeIdx - 1, 0)); e.preventDefault(); }
-    });
-
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
-    renderList(languages);
-    requestAnimationFrame(() => input.focus());
-  }
-
-  private openEditorPicker(filePath: string | null = this.tabs.getActivePath()): void {
-    if (!filePath) return;
-    const tab = this.tabs.getTabs().find((t) => t.path === filePath);
-    const displayName = tab?.name ?? basename(filePath);
-
-    const editors: Array<{
-      id: string;
-      label: string;
-      tag?: string;
-      detail: string;
-      action: () => void;
-    }> = [
-      {
-        id: 'text',
-        label: 'Text Editor',
-        tag: this.mdPreview.isVisible() ? 'Default' : 'Active and Default',
-        detail: 'Built-in',
-        action: () => {
-          this.dismissedUntitledHints.add(filePath);
-          this.untitledHint.hide();
-          this.mdPreview.hide();
-          this.browserView.hide();
-          this.binaryView.hide();
-          this.editor.show();
-          this.editor.focus();
-        },
-      },
-      {
-        id: 'markdown',
-        label: 'Markdown Preview',
-        tag: this.mdPreview.isVisible() ? 'Active' : undefined,
-        detail: 'Built-in',
-        action: () => {
-          this.dismissedUntitledHints.add(filePath);
-          this.untitledHint.hide();
-          this.editor.setActiveLanguage('markdown');
-          this.statusBar.setLanguage('markdown');
-          const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
-          if (previewBtn) previewBtn.style.display = '';
-          const content = this.editor.getContent(filePath) ?? '';
-          this.mdPreview.show(content, displayName, filePath);
-        },
-      },
-      {
-        id: 'browser',
-        label: 'HTML Browser Preview',
-        detail: 'Built-in',
-        action: () => {
-          this.dismissedUntitledHints.add(filePath);
-          this.untitledHint.hide();
-          this.editor.setActiveLanguage('html');
-          this.statusBar.setLanguage('HTML');
-          this.mdPreview.hide();
-          this.editor.hide();
-          void this.browserView.show(filePath);
-        },
-      },
-      {
-        id: 'language',
-        label: 'Select a Language…',
-        detail: 'Change Language Mode (Ctrl+K M)',
-        action: () => this.openLanguagePicker(),
-      },
-    ];
-
-    document.getElementById('editor-picker')?.remove();
-
-    const overlay = document.createElement('div');
-    overlay.id = 'editor-picker';
-    overlay.className = 'command-palette editor-picker-overlay';
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-label', `Select editor for '${displayName}'`);
-    overlay.innerHTML = `
-      <div class="command-palette-box editor-picker-box">
-        <div class="command-palette-input-row editor-picker-input-row">
-          <div class="editor-picker-input-wrap">
-            <input type="text" id="editor-picker-input" placeholder="Select editor for '${this.escapeHtml(displayName)}'" spellcheck="false" autocomplete="off" aria-label="Editor search" />
-          </div>
-        </div>
-        <div id="editor-picker-list" role="listbox"></div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-
-    const input = overlay.querySelector<HTMLInputElement>('#editor-picker-input')!;
-    const list = overlay.querySelector<HTMLElement>('#editor-picker-list')!;
-    let filtered = editors;
-    let activeIdx = 0;
-
-    const close = () => {
-      overlay.remove();
-    };
-
-    const choose = (index: number) => {
-      const selected = filtered[index];
-      close();
-      selected?.action();
-    };
-
-    const setActive = (idx: number) => {
-      const items = list.querySelectorAll<HTMLElement>('.editor-picker-item');
-      items.forEach((el, i) => el.classList.toggle('active', i === idx));
-      activeIdx = idx;
-      items[idx]?.scrollIntoView({ block: 'nearest' });
-    };
-
-    const renderList = (items: typeof editors) => {
-      filtered = items;
-      activeIdx = items.length > 0 ? 0 : -1;
-      list.innerHTML = items.length === 0
-        ? '<div class="command-palette-no-results">No editors match</div>'
-        : items.map((item, i) => `
-          <div class="editor-picker-item${i === 0 ? ' active' : ''}" data-index="${i}" role="option" aria-selected="${i === 0}">
-            <div class="editor-picker-item-top">
-              <span class="editor-picker-item-title">${this.escapeHtml(item.label)}</span>
-              ${item.tag ? `<span class="editor-picker-item-tag">${this.escapeHtml(item.tag)}</span>` : ''}
-            </div>
-            <div class="editor-picker-item-detail">${this.escapeHtml(item.detail)}</div>
-          </div>`).join('');
-
-      list.querySelectorAll<HTMLElement>('.editor-picker-item').forEach((el) => {
-        el.addEventListener('mouseenter', () => setActive(Number(el.dataset.index)));
-        el.addEventListener('click', () => choose(Number(el.dataset.index)));
-      });
-    };
-
-    input.addEventListener('input', () => {
-      const q = input.value.trim().toLowerCase();
-      renderList(
-        q
-          ? editors.filter((item) =>
-              item.label.toLowerCase().includes(q) ||
-              item.detail.toLowerCase().includes(q) ||
-              (item.tag?.toLowerCase().includes(q) ?? false))
-          : editors,
-      );
-    });
-
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { close(); this.editor.focus(); e.preventDefault(); return; }
-      if (e.key === 'Enter') {
-        if (activeIdx >= 0) choose(activeIdx);
-        e.preventDefault();
-        return;
-      }
-      if (e.key === 'ArrowDown') { setActive(Math.min(activeIdx + 1, filtered.length - 1)); e.preventDefault(); }
-      if (e.key === 'ArrowUp') { setActive(Math.max(activeIdx - 1, 0)); e.preventDefault(); }
-    });
-
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) {
-        close();
-        this.editor.focus();
-      }
-    });
-
-    renderList(editors);
-    requestAnimationFrame(() => input.focus());
-  }
-
-  private openUntitledAsMarkdown(): void {
-    const active = this.tabs.getActivePath();
-    if (!active) return;
-    this.dismissedUntitledHints.add(active);
-    this.untitledHint.hide();
-    this.editor.setActiveLanguage('markdown');
-    this.statusBar.setLanguage('markdown');
-    const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
-    if (previewBtn) previewBtn.style.display = '';
-    const content = this.editor.getContent(active) ?? '';
-    const name = active.split(/[/\\]/).pop() ?? 'Untitled';
-    this.mdPreview.toggle(content, name, active);
-  }
-
-  private isVirtualUntitledPath(filePath: string | null): boolean {
-    return Boolean(filePath && filePath.startsWith('untitled:'));
-  }
-
-  private isUntitledFilePath(filePath: string | null): boolean {
-    if (!filePath) return false;
-    return this.isVirtualUntitledPath(filePath) || /^untitled-\d+\.txt$/i.test(basename(filePath));
-  }
-
-  private updateUntitledHint(activePath: string | null = this.tabs.getActivePath()): void {
-    if (
-      !activePath ||
-      !this.isUntitledFilePath(activePath) ||
-      this.dismissedUntitledHints.has(activePath) ||
-      this.mdPreview.isVisible() ||
-      (this.editor.getContent(activePath) ?? '').length > 0
-    ) {
-      this.untitledHint.hide();
-      return;
-    }
-    this.untitledHint.show();
+    palette.bind();
+    this.openCommandPalette = () => palette.open();
   }
 
   /** Shell-safe user message (Write-Host breaks in CMD). */
@@ -2712,7 +2073,7 @@ class NexusApp {
           // File had unsaved changes when app closed (Hot Exit)
           try {
             let baseDiskContent = '';
-            if (!draft.isUntitled && !this.isVirtualUntitledPath(tabInfo.path)) {
+            if (!draft.isUntitled && !isVirtualUntitledPath(tabInfo.path)) {
               try {
                 baseDiskContent = await window.electronAPI.readFile(tabInfo.path);
               } catch {
@@ -2721,18 +2082,18 @@ class NexusApp {
             }
             this.docs.originalContent.set(tabInfo.path, draft.originalContent ?? baseDiskContent);
             this.tabs.openTab(tabInfo.path);
-            await this.showTextTab(tabInfo.path, draft.content);
+            await this.views.showTextTab(tabInfo.path, draft.content);
             this.docs.dirtyFiles.add(tabInfo.path);
             this.tabs.setDirty(tabInfo.path, true);
             await this.updateFileSnapshot(tabInfo.path);
           } catch (err) {
             console.warn('[SessionManager] Failed to restore draft for', tabInfo.path, err);
           }
-        } else if (this.isVirtualUntitledPath(tabInfo.path)) {
+        } else if (isVirtualUntitledPath(tabInfo.path)) {
           // Empty virtual untitled tab — restore in memory without creating a file on disk
           this.docs.originalContent.set(tabInfo.path, '');
           this.tabs.openTab(tabInfo.path);
-          await this.showTextTab(tabInfo.path, '');
+          await this.views.showTextTab(tabInfo.path, '');
         } else {
           // Saved / Clean tab — lazily register the tab bar entry on startup;
           // only read and mount the Monaco model immediately for the active tab.
@@ -2753,9 +2114,9 @@ class NexusApp {
 
       // 3. Restore active tab focus
       if (session.activeTab && this.tabs.getTabs().some((t) => t.path === session.activeTab)) {
-        await this.switchToFile(session.activeTab);
+        await this.views.switchToFile(session.activeTab);
       } else if (this.tabs.getTabs().length > 0) {
-        await this.switchToFile(this.tabs.getTabs()[0].path);
+        await this.views.switchToFile(this.tabs.getTabs()[0].path);
       }
     }
   }
@@ -2788,7 +2149,7 @@ class NexusApp {
     this.gitPanel.setWorkspace(folder);
     this.settingsPanel.setWorkspacePath(folder);
     this.editor.setWorkspacePath(folder);
-    this.updateViewState();
+    this.views.updateViewState();
     // Auto-add .nexcode to .gitignore so NexCode's own data (custom assets,
     // run configs, easter eggs) don't pollute the user's Source Control panel.
     window.setTimeout(() => void this.ensureNexcodeGitignored(folder), 1200);
@@ -3047,7 +2408,7 @@ class NexusApp {
               const isCurrent = theme.id === previousTheme;
               return `
                 <div class="quick-access-item${i === 0 ? ' active' : ''}" data-index="${i}" role="option" aria-selected="${i === 0}">
-                  <span class="quick-access-item-label">${this.escapeHtml(theme.label)}</span>
+                  <span class="quick-access-item-label">${escapeHtml(theme.label)}</span>
                   ${isCurrent ? '<span class="quick-access-item-meta">current</span>' : ''}
                 </div>`;
             })
@@ -3146,10 +2507,10 @@ class NexusApp {
     const colorThemes = localExt?.colorThemes ?? [];
 
     const icon = extension.iconUrl
-      ? `<img class="extension-detail-icon" src="${this.escapeHtml(extension.iconUrl)}" alt="">`
+      ? `<img class="extension-detail-icon" src="${escapeHtml(extension.iconUrl)}" alt="">`
       : '<div class="extension-detail-icon extension-icon-fallback">◇</div>';
-    const publisher = this.escapeHtml(extension.publisher || 'Unknown publisher');
-    const version = this.escapeHtml(extension.version || 'Unknown');
+    const publisher = escapeHtml(extension.publisher || 'Unknown publisher');
+    const version = escapeHtml(extension.version || 'Unknown');
     const downloads = extension.installs == null ? '—' : extension.installs.toLocaleString();
     const rating = extension.rating == null ? 'No ratings' : `★ ${extension.rating.toFixed(1)} (${extension.ratingCount ?? 0})`;
     const marketplaceUrl = `https://open-vsx.org/extension/${encodeURIComponent(extension.publisher)}/${encodeURIComponent(extension.name)}`;
@@ -3160,13 +2521,13 @@ class NexusApp {
         const themeItems = iconThemes
           .map(
             (t) =>
-              `<li><strong>${this.escapeHtml(t.label)}</strong> <code>${this.escapeHtml(t.id)}</code></li>`,
+              `<li><strong>${escapeHtml(t.label)}</strong> <code>${escapeHtml(t.id)}</code></li>`,
           )
           .join('');
         const cmdItems = commands
           .map(
             (c) =>
-              `<li><strong>${this.escapeHtml(c.title)}</strong> <code>${this.escapeHtml(c.id)}</code></li>`,
+              `<li><strong>${escapeHtml(c.title)}</strong> <code>${escapeHtml(c.id)}</code></li>`,
           )
           .join('');
         if (!themeItems && !cmdItems) {
@@ -3195,13 +2556,13 @@ class NexusApp {
       if (detail.docs?.readme) {
         return renderMarkdown(detail.docs.readme);
       }
-      return `<h2>${this.escapeHtml(extension.displayName)}</h2><p>${this.escapeHtml(extension.description || 'No additional details are available for this extension.')}</p><p>Extension ID: <code>${this.escapeHtml(extension.identifier)}</code></p>`;
+      return `<h2>${escapeHtml(extension.displayName)}</h2><p>${escapeHtml(extension.description || 'No additional details are available for this extension.')}</p><p>Extension ID: <code>${escapeHtml(extension.identifier)}</code></p>`;
     };
 
     const categoriesHtml =
       detail.docs?.categories?.length
         ? `<h2>Categories</h2><div class="extension-categories">${detail.docs.categories
-            .map((cat) => `<span class="extension-category-chip">${this.escapeHtml(cat)}</span>`)
+            .map((cat) => `<span class="extension-category-chip">${escapeHtml(cat)}</span>`)
             .join('')}</div>`
         : '';
 
@@ -3228,11 +2589,11 @@ class NexusApp {
         <header class="extension-detail-header">
           ${icon}
           <div class="extension-detail-heading">
-            <h1>${this.escapeHtml(extension.displayName)}</h1>
+            <h1>${escapeHtml(extension.displayName)}</h1>
             <div class="extension-detail-publisher">${publisher}</div>
-            <div class="extension-detail-stats"><span>⇩ ${downloads}</span><span>${this.escapeHtml(rating)}</span></div>
+            <div class="extension-detail-stats"><span>⇩ ${downloads}</span><span>${escapeHtml(rating)}</span></div>
           </div>
-          <p class="extension-detail-description">${this.escapeHtml(extension.description || 'No description provided.')}</p>
+          <p class="extension-detail-description">${escapeHtml(extension.description || 'No description provided.')}</p>
           <div class="extension-detail-actions">
             ${setColorThemeBtn}
             ${setIconThemeBtn}
@@ -3250,15 +2611,15 @@ class NexusApp {
           <aside class="extension-installation-info">
             <h2>Installation</h2>
             <dl>
-              <dt>Identifier</dt><dd>${this.escapeHtml(extension.identifier)}</dd>
+              <dt>Identifier</dt><dd>${escapeHtml(extension.identifier)}</dd>
               <dt>Version</dt><dd>${version}</dd>
               <dt>Downloads</dt><dd>${downloads}</dd>
-              <dt>Rating</dt><dd>${this.escapeHtml(rating)}</dd>
-              ${detail.docs?.license ? `<dt>License</dt><dd>${this.escapeHtml(detail.docs.license)}</dd>` : ''}
-              ${lastUpdated ? `<dt>Updated</dt><dd>${this.escapeHtml(lastUpdated)}</dd>` : ''}
+              <dt>Rating</dt><dd>${escapeHtml(rating)}</dd>
+              ${detail.docs?.license ? `<dt>License</dt><dd>${escapeHtml(detail.docs.license)}</dd>` : ''}
+              ${lastUpdated ? `<dt>Updated</dt><dd>${escapeHtml(lastUpdated)}</dd>` : ''}
             </dl>
             <h2>Marketplace</h2>
-            <a href="${this.escapeHtml(marketplaceUrl)}" data-action="open-marketplace-link">Open VSX</a>
+            <a href="${escapeHtml(marketplaceUrl)}" data-action="open-marketplace-link">Open VSX</a>
             ${categoriesHtml}
           </aside>
         </div>
@@ -3327,7 +2688,7 @@ class NexusApp {
 
     this.statusBar.setFile(`Extension: ${extension.displayName}`);
     this.statusBar.setInternalPage('Extension');
-    this.updateRunButtonForActiveTab();
+    this.views.updateRunButtonForActiveTab();
 
     // Load README.md / CHANGELOG.md asynchronously once per opened extension.
     if (!detail.docs && !detail.loadingDocs) {
@@ -3421,18 +2782,18 @@ class NexusApp {
     const splitRoot = document.getElementById('editor-split-root');
     if (splitRoot) splitRoot.style.display = '';
     this.welcome.hide();
-    await this.showTextTab(virtualPath, '');
+    await this.views.showTextTab(virtualPath, '');
     this.syncSessionState();
   }
 
   private async openFile(path: string, forceText = false, preview = false): Promise<void> {
     if (path.startsWith('__nexcode_browser__:')) {
-      this.openUrlInBrowser(path.slice('__nexcode_browser__:'.length));
+      this.views.openUrlInBrowser(path.slice('__nexcode_browser__:'.length));
       return;
     }
 
     if (this.releaseNotes.isReleaseNotesPath(path)) {
-      await this.openReleaseNotes();
+      await this.views.openReleaseNotes();
       return;
     }
 
@@ -3449,7 +2810,7 @@ class NexusApp {
     document.getElementById('settings-view')?.classList.add('hidden');
     const splitRoot = document.getElementById('editor-split-root');
     if (splitRoot) splitRoot.style.display = '';
-    this.updateViewState();
+    this.views.updateViewState();
 
     // Track the file in the recent-files list (MRU). The list is consulted by
     // the File menu's "Open Recent" section and persists across sessions.
@@ -3459,16 +2820,16 @@ class NexusApp {
       const result = await window.electronAPI.readFileForEditor(path);
       if (result.isBinary) {
         this.docs.binaryMeta.set(path, result);
-        this.showBinaryTab(path);
+        this.views.showBinaryTab(path);
         this.pluginHost.emit('fileOpened', path);
         return;
       }
       this.docs.binaryMeta.delete(path);
-      await this.showTextTab(path, result.content ?? '');
+      await this.views.showTextTab(path, result.content ?? '');
     } else {
       const content = await window.electronAPI.readFile(path);
       this.docs.binaryMeta.delete(path);
-      await this.showTextTab(path, content, true);
+      await this.views.showTextTab(path, content, true);
     }
 
     await this.updateFileSnapshot(path);
@@ -3500,217 +2861,9 @@ class NexusApp {
     await this.explorer.updateOutline(this.editor.getActiveModel());
   }
 
-  private showBinaryTab(path: string): void {
-    const meta = this.docs.binaryMeta.get(path);
-    if (!meta) return;
-
-    this.releaseNotes.hide();
-    this.editor.hide();
-    this.editorBanner.hide();
-    this.binaryView.show({
-      path,
-      size: meta.size,
-      mediaKind: meta.mediaKind,
-      mediaUrl: meta.mediaUrl,
-      dataBase64: meta.dataBase64,
-      onOpenAnyway: () => {
-        this.docs.forceTextOpen.add(path);
-        void this.openFile(path, true);
-      },
-    });
-    this.statusBar.setBinaryPreview(this.binaryStatusLabel(path, meta.mediaKind));
-    this.updateRunButtonForActiveTab();
-  }
-
-  private binaryStatusLabel(path: string, mediaKind: MediaKind): string {
-    if (mediaKind === 'image') return 'Image';
-    if (mediaKind === 'video') return 'Video';
-    if (mediaKind === 'audio') return 'Audio';
-    if (mediaKind === 'pdf') return 'PDF';
-    const ext = path.split('.').pop()?.toLowerCase() ?? '';
-    if (ext) return ext.toUpperCase();
-    return 'Binary';
-  }
-
-  private updateRunButtonForActiveTab(): void {
-    const path = this.tabs.getActivePath();
-    const btn = document.getElementById('btn-run') as HTMLButtonElement | null;
-    if (!btn) return;
-    const isExtensionPage = Boolean(path?.startsWith('__nexcode_extension__/'));
-    const isVirtual = this.isVirtualUntitledPath(path);
-    const isInternal = this.releaseNotes.isReleaseNotesPath(path) || isExtensionPage || isVirtual;
-    const isBinary = Boolean(path && this.docs.isBinaryView(path));
-    btn.disabled = isInternal || isBinary;
-    btn.classList.toggle('is-disabled', isInternal || isBinary);
-    btn.title = isExtensionPage
-      ? 'Cannot run extension details'
-      : isVirtual
-        ? 'Save this file before running'
-        : isInternal
-          ? 'Cannot run internal pages'
-          : isBinary
-            ? 'Cannot run binary files'
-            : 'Run file (F5)';
-  }
-
-  private async showTextTab(path: string, content: string, checkUnicode = false): Promise<void> {
-    if (this.tabs.getActivePath() !== path) return;
-    this.welcome.hide();
-    this.releaseNotes.hide();
-    this.binaryView.hide();
-    this.browserView.hide();
-    this.statusBar.restoreTextEditor(this.settings);
-    this.statusBar.setEncoding('UTF-8');
-    this.statusBar.setEol(content.includes('\r\n') ? 'CRLF' : 'LF');
-    this.updateRunButtonForActiveTab();
-    this.editor.show();
-    await this.editor.openFile(path, content);
-    this.statusBar.setFile(path);
-    this.updateBreadcrumbs(path);
-    void this.refreshOutline();
-
-    // Auto-update Markdown preview if it is open
-    const isMarkdown = /\.md$/i.test(path);
-    const isNotebook = /\.ipynb$/i.test(path);
-    const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
-    if (previewBtn) previewBtn.style.display = isMarkdown ? '' : 'none';
-    if (isMarkdown && this.mdPreview.isVisible()) {
-      const filename = path.split(/[\/\\]/).pop() ?? '';
-      // editor.show() above revealed Monaco again; hide it so the minimap stays off the preview
-      this.mdPreview.show(content, filename, path);
-    } else if (!isMarkdown) {
-      this.mdPreview.hide();
-    }
-
-    if (isNotebook && !this.notebookRawFiles.has(path)) {
-      const filename = path.split(/[\/\\]/).pop() ?? path;
-      this.notebookViewer.show(content, filename);
-    } else {
-      this.notebookViewer.hide();
-    }
-
-    if (checkUnicode && hasManyInvisibleCharacters(content) && !this.unicodeHighlightDisabled) {
-      this.editor.setUnicodeHighlight(true);
-      this.editorBanner.showInvisibleUnicodeWarning(() => {
-        this.unicodeHighlightDisabled = true;
-        this.editor.setUnicodeHighlight(false);
-      });
-    } else if (!checkUnicode || this.unicodeHighlightDisabled) {
-      this.editorBanner.hide();
-    }
-    this.updateUntitledHint(path);
-  }
-
   /** Show the built-in Open VSX extension marketplace. */
   private async openExtensionMarketplace(): Promise<void> {
     await this.showSidebarPanel('extensions');
-  }
-
-  private openUrlInBrowser(url: string): void {
-    const tabPath = `__nexcode_browser__:${url}`;
-    this.tabs.openTab(tabPath);
-    document.getElementById('extension-detail-view')?.classList.add('hidden');
-    const splitRoot = document.getElementById('editor-split-root');
-    if (splitRoot) splitRoot.style.display = '';
-    this.editor.hide();
-    this.untitledHint.hide();
-    this.binaryView.hide();
-    this.releaseNotes.hide();
-    this.mdPreview.hide();
-    this.notebookViewer.hide();
-    this.welcome.hide();
-    this.browserView.show(url);
-    this.statusBar.setFile(url);
-    this.statusBar.setLanguage('Browser');
-    this.updateBreadcrumbs(null);
-  }
-
-  private updateBreadcrumbs(filePath: string | null): void {
-    const nav = document.getElementById('editor-breadcrumbs');
-    if (!nav) return;
-
-    if (
-      !filePath ||
-      filePath === WELCOME_TAB_PATH ||
-      filePath.startsWith('untitled:') ||
-      filePath.startsWith('__nexcode_') ||
-      this.releaseNotes.isReleaseNotesPath(filePath)
-    ) {
-      nav.innerHTML = '';
-      nav.classList.add('hidden');
-      return;
-    }
-
-    const normalized = filePath.replace(/\\/g, '/');
-    let display = normalized.replace(/^\/+/, '');
-    if (this.workspacePath) {
-      const ws = this.workspacePath.replace(/\\/g, '/').replace(/\/+$/, '');
-      if (normalized.startsWith(`${ws}/`)) {
-        display = normalized.slice(ws.length + 1);
-      }
-    }
-
-    const segments = display.split('/').filter(Boolean);
-    if (segments.length === 0) {
-      nav.innerHTML = '';
-      nav.classList.add('hidden');
-      return;
-    }
-
-    nav.innerHTML = segments
-      .map((seg, i) => {
-        const sep = i > 0 ? '<span class="breadcrumb-sep" aria-hidden="true">›</span>' : '';
-        const escaped = seg
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;');
-        return `${sep}<span class="breadcrumb-segment">${escaped}</span>`;
-      })
-      .join('');
-    nav.title = filePath;
-    nav.classList.remove('hidden');
-  }
-
-  private async openReleaseNotes(markShown = false): Promise<void> {
-    this.tabs.openTab(RELEASE_NOTES_TAB_PATH);
-    document.getElementById('extension-detail-view')?.classList.add('hidden');
-    document.getElementById('editor-split-root')!.style.display = '';
-    this.welcome.hide();
-    this.editor.hide();
-    this.untitledHint.hide();
-    this.binaryView.hide();
-    this.editorBanner.hide();
-    this.mdPreview.hide();
-    this.notebookViewer.hide();
-    await this.releaseNotes.show();
-    this.statusBar.setFile("What's New");
-    this.statusBar.setInternalPage('Release Notes');
-    const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
-    if (previewBtn) previewBtn.style.display = 'none';
-    this.updateRunButtonForActiveTab();
-    if (markShown) {
-      try {
-        localStorage.setItem(RELEASE_NOTES_STORAGE_KEY, await this.releaseNotes.getCurrentVersion());
-      } catch {
-        /* ignore localStorage failures */
-      }
-    }
-  }
-
-  private openWelcome(): void {
-    this.tabs.openTab(WELCOME_TAB_PATH);
-    document.getElementById('extension-detail-view')?.classList.add('hidden');
-    document.getElementById('editor-split-root')!.style.display = '';
-    this.welcome.show();
-    this.editor.hide();
-    this.binaryView.hide();
-    this.editorBanner.hide();
-    this.mdPreview.hide();
-    this.notebookViewer.hide();
-    this.releaseNotes.hide();
-    this.statusBar.setFile('Welcome');
-    this.statusBar.setInternalPage('Welcome');
-    this.updateRunButtonForActiveTab();
   }
 
   /**
@@ -3722,7 +2875,7 @@ class NexusApp {
     // Special tabs (release notes, welcome) and non-dirty files can close immediately
     if (this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH || path.startsWith('__nexcode_extension__/')) return true;
     if (!this.docs.dirtyFiles.has(path)) return true;
-    if (this.isVirtualUntitledPath(path) && (this.editor.getContent(path) ?? '').length === 0) return true;
+    if (isVirtualUntitledPath(path) && (this.editor.getContent(path) ?? '').length === 0) return true;
 
     // Cancel any pending auto-save and suspend further auto-saves while dialog is open
     this.editor.cancelAutoSave();
@@ -3730,7 +2883,7 @@ class NexusApp {
 
     // Show a custom modal dialog asking what to do
     return new Promise<boolean>((resolve) => {
-      const filename = this.isVirtualUntitledPath(path)
+      const filename = isVirtualUntitledPath(path)
         ? path.slice('untitled:'.length)
         : path.split(/[/\\]/).pop() ?? path;
       const existing = document.getElementById('unsaved-changes-dialog');
@@ -3745,7 +2898,7 @@ class NexusApp {
             <span>Unsaved Changes</span>
           </div>
           <div class="unsaved-changes-body">
-            <p>Do you want to save the changes you made to <strong>${this.escapeHtml(filename)}</strong>?</p>
+            <p>Do you want to save the changes you made to <strong>${escapeHtml(filename)}</strong>?</p>
             <p class="unsaved-changes-hint">Your changes will be lost if you don't save them.</p>
           </div>
           <div class="unsaved-changes-actions">
@@ -3767,7 +2920,7 @@ class NexusApp {
 
       overlay.querySelector('[data-action="save"]')?.addEventListener('click', async () => {
         cleanup();
-        if (this.isVirtualUntitledPath(path)) {
+        if (isVirtualUntitledPath(path)) {
           const saved = await this.saveActiveFileAs(path);
           resolve(saved);
           return;
@@ -3779,7 +2932,7 @@ class NexusApp {
       overlay.querySelector('[data-action="discard"]')?.addEventListener('click', async () => {
         console.log('[DISCARD]', path);
 
-        if (!this.isVirtualUntitledPath(path)) {
+        if (!isVirtualUntitledPath(path)) {
           // The watcher polls, so it may not have seen a recent outside change yet
           try {
             await this.refreshBaselineFromDisk(path);
@@ -3832,7 +2985,7 @@ class NexusApp {
       path === WELCOME_TAB_PATH ||
       path === '__nexcode_settings__' ||
       path.startsWith('__nexcode_extension__/');
-    const isVirtual = this.isVirtualUntitledPath(path);
+    const isVirtual = isVirtualUntitledPath(path);
     const isRealFile = !isSpecial && !isVirtual;
     const isPinned = this.tabs.isPinned(path);
 
@@ -3878,7 +3031,7 @@ class NexusApp {
         disabled: isSpecial,
         action: () => {
           if (this.tabs.getActivePath() !== path) this.tabs.setActive(path);
-          this.openEditorPicker(path);
+          this.editorPicker.open(path);
         },
       },
       {
@@ -3984,7 +3137,7 @@ class NexusApp {
       const version = await this.releaseNotes.getCurrentVersion();
       const lastShownVersion = localStorage.getItem(RELEASE_NOTES_STORAGE_KEY);
       if (!lastShownVersion || lastShownVersion !== version) {
-        await this.openReleaseNotes(true);
+        await this.views.openReleaseNotes(true);
       }
     } catch {
       /* Release notes are optional; startup should continue if version lookup fails. */
@@ -4036,7 +3189,7 @@ class NexusApp {
           <span>NexCode IDE — License</span>
           <button id="btn-license-close" class="icon-btn" title="Close">×</button>
         </div>
-        <pre class="license-modal-body">${this.escapeHtml(licenseText)}</pre>
+        <pre class="license-modal-body">${escapeHtml(licenseText)}</pre>
       </div>
     `;
     document.body.appendChild(modal);
@@ -4093,7 +3246,7 @@ class NexusApp {
         <h2 class="about-modal-title">NexCode IDE</h2>
         <p class="about-modal-tagline">A world-class code editor at its core, enhanced with integrated tools and AI-ready workflows.</p>
         <p class="about-modal-version">Version <code>${version} (${edition})</code></p>
-        <pre class="about-modal-meta">${this.escapeHtml(metaText)}</pre>
+        <pre class="about-modal-meta">${escapeHtml(metaText)}</pre>
         <div class="about-modal-actions">
           <button type="button" class="about-modal-btn" id="btn-about-copy">Copy</button>
           <button type="button" class="about-modal-btn primary" id="btn-about-ok">OK</button>
@@ -4131,76 +3284,15 @@ class NexusApp {
     window.addEventListener('keydown', onKeyDown);
   }
 
-  private async switchToFile(path: string): Promise<void> {
-    if (path.startsWith('__nexcode_extension__/')) {
-      this.showExtensionDetailsTab(path);
-      return;
-    }
-    document.getElementById('extension-detail-view')?.classList.add('hidden');
-    const splitRoot = document.getElementById('editor-split-root');
-    if (splitRoot) splitRoot.style.display = '';
-    if (path.startsWith('__nexcode_browser__:')) {
-      this.openUrlInBrowser(path.slice('__nexcode_browser__:'.length));
-      return;
-    }
-
-    if (this.releaseNotes.isReleaseNotesPath(path)) {
-      await this.openReleaseNotes();
-      return;
-    }
-
-    if (path === WELCOME_TAB_PATH) {
-      this.welcome.show();
-      this.editor.hide();
-      this.untitledHint.hide();
-      this.binaryView.hide();
-      this.editorBanner.hide();
-      this.mdPreview.hide();
-      this.notebookViewer.hide();
-      this.releaseNotes.hide();
-      this.browserView.hide();
-      this.statusBar.setFile('Welcome');
-      this.statusBar.setInternalPage('Welcome');
-      this.updateBreadcrumbs(null);
-      this.updateRunButtonForActiveTab();
-      return;
-    }
-
-    if (this.docs.isBinaryView(path)) {
-      this.showBinaryTab(path);
-      this.statusBar.setFile(path);
-      this.browserView.hide();
-      return;
-    }
-
-    let content = this.editor.getContent(path);
-    if (!content && !this.isVirtualUntitledPath(path)) {
-      if (this.docs.forceTextOpen.has(path)) {
-        content = await window.electronAPI.readFile(path);
-      } else {
-        const result = await window.electronAPI.readFileForEditor(path);
-        if (result.isBinary) {
-          this.docs.binaryMeta.set(path, result);
-          this.showBinaryTab(path);
-          this.statusBar.setFile(path);
-          return;
-        }
-        content = result.content ?? '';
-      }
-    }
-    await this.showTextTab(path, content);
-    await this.updateFileSnapshot(path);
-  }
-
   private onEditorChange(path: string): void {
     const content = this.editor.getContent(path);
-    const isVirtualEmpty = this.isVirtualUntitledPath(path) && content.length === 0;
+    const isVirtualEmpty = isVirtualUntitledPath(path) && content.length === 0;
     if (isVirtualEmpty) {
       this.docs.dirtyFiles.delete(path);
       this.tabs.setDirty(path, false);
       this.sessionManager.removeDraft(path);
       this.syncSessionState();
-      if (path === this.tabs.getActivePath()) this.updateUntitledHint(path);
+      if (path === this.tabs.getActivePath()) this.views.updateUntitledHint(path);
       return;
     }
 
@@ -4212,14 +3304,14 @@ class NexusApp {
     const original = this.docs.originalContent.get(path);
     const tab = this.tabs.getTabs().find((t) => t.path === path);
     const name = tab?.name || path.split(/[/\\]/).pop() || 'untitled';
-    const isUntitled = this.isUntitledFilePath(path);
+    const isUntitled = isUntitledFilePath(path);
     this.sessionManager.saveDraft(path, name, content, original, isUntitled);
     this.syncSessionState();
     void this.refreshOutline();
   }
 
   private onAutoSave(path: string, _value: string): void {
-    if (this.isVirtualUntitledPath(path)) return;
+    if (isVirtualUntitledPath(path)) return;
     if (this.docs.isBinaryView(path)) return;
     if (this.settings.autoSave && !this.autoSaveSuspended) void this.saveFile(path, false);
   }
@@ -4228,7 +3320,7 @@ class NexusApp {
     const path = this.tabs.getActivePath();
     if (!path || this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH) return;
     if (this.docs.isBinaryView(path)) return;
-    if (this.isVirtualUntitledPath(path)) {
+    if (isVirtualUntitledPath(path)) {
       await this.saveActiveFileAs(path);
       return;
     }
@@ -4248,7 +3340,7 @@ class NexusApp {
     if (this.docs.isBinaryView(oldPath)) return false;
 
     // Suggest a sensible default file name based on the current path.
-    const defaultName = this.isVirtualUntitledPath(oldPath)
+    const defaultName = isVirtualUntitledPath(oldPath)
       ? `${oldPath.slice('untitled:'.length)}.txt`
       : oldPath.split(/[/\\]/).pop() ?? 'untitled.txt';
     const newPath = await window.electronAPI.saveFile(defaultName);
@@ -4277,7 +3369,7 @@ class NexusApp {
     if (wasActiveTab) this.tabs.setActive(newPath);
 
     // Clean up any legacy stub file left behind on disk by older versions.
-    if (!this.isVirtualUntitledPath(oldPath) && oldPath !== newPath && /untitled-\d+\.txt$/.test(basename(oldPath))) {
+    if (!isVirtualUntitledPath(oldPath) && oldPath !== newPath && /untitled-\d+\.txt$/.test(basename(oldPath))) {
       try { await window.electronAPI.unlink(oldPath); } catch { /* ignore */ }
     }
 
@@ -4307,7 +3399,7 @@ class NexusApp {
   private async pushRecent(path: string): Promise<void> {
     if (!path) return;
     if (this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH) return;
-    if (this.isVirtualUntitledPath(path) || /untitled-\d+\.txt$/.test(basename(path))) return;
+    if (isVirtualUntitledPath(path) || /untitled-\d+\.txt$/.test(basename(path))) return;
     try {
       this.recentFilesCache = await window.electronAPI.pushRecentFile(path);
       this.recentFilesCacheAt = Date.now();
@@ -4477,7 +3569,7 @@ class NexusApp {
           this.settingsPanel.setWorkspacePath(null);
           this.explorer.clearFolder();
           this.statusBar.setBranch(null, false);
-          this.updateBreadcrumbs(null);
+          this.views.updateBreadcrumbs(null);
         },
       },
       {
@@ -4552,7 +3644,7 @@ class NexusApp {
   private async saveFile(path: string, showFeedback: boolean): Promise<void> {
     // Respect autoSave suspension — don't save if user has been asked about unsaved changes
     if (this.autoSaveSuspended) return;
-    if (this.isVirtualUntitledPath(path)) {
+    if (isVirtualUntitledPath(path)) {
       if (showFeedback) await this.saveActiveFileAs(path);
       return;
     }
@@ -4594,8 +3686,8 @@ class NexusApp {
 
   private onTabClose(path: string): void {
     this.docs.forget(path);
-    this.dismissedUntitledHints.delete(path);
-    if (this.isVirtualUntitledPath(path)) {
+    this.views.forget(path);
+    if (isVirtualUntitledPath(path)) {
       this.docs.originalContent.delete(path);
       this.editor.disposeFile(path);
     }
@@ -4610,7 +3702,7 @@ class NexusApp {
       this.diffEditorActive = false;
       this.welcome.show();
     }
-    this.updateViewState();
+    this.views.updateViewState();
   }
 
   private startFileChangeWatcher(): void {
@@ -4686,7 +3778,7 @@ class NexusApp {
         const result = await window.electronAPI.readFileForEditor(path);
         if (result.isBinary) {
           this.docs.binaryMeta.set(path, result);
-          if (this.tabs.getActivePath() === path) this.showBinaryTab(path);
+          if (this.tabs.getActivePath() === path) this.views.showBinaryTab(path);
         } else {
           this.docs.binaryMeta.delete(path);
           this.editor.updateFileContent(path, result.content ?? '');
@@ -4716,7 +3808,7 @@ class NexusApp {
   }
 
   private async updateFileSnapshot(path: string): Promise<void> {
-    if (this.releaseNotes.isReleaseNotesPath(path) || this.isVirtualUntitledPath(path)) return;
+    if (this.releaseNotes.isReleaseNotesPath(path) || isVirtualUntitledPath(path)) return;
     const stat = await this.safeStat(path);
     if (!stat || stat.isDirectory) return;
     this.docs.setSnapshot(path, stat);
@@ -4746,94 +3838,6 @@ class NexusApp {
     }
   }
 
-  private updateViewState(): void {
-    this.hideInactiveGitDiff();
-    if (this.tabs.hasTabs()) {
-      const active = this.tabs.getActivePath();
-      const isMarkdown = active ? /\.md$/i.test(active) : false;
-      const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
-      if (previewBtn) previewBtn.style.display = isMarkdown ? '' : 'none';
-
-      if (active === WELCOME_TAB_PATH) {
-        this.welcome.show();
-        this.editor.hide();
-        this.untitledHint.hide();
-        this.binaryView.hide();
-        this.editorBanner.hide();
-        this.mdPreview.hide();
-        this.notebookViewer.hide();
-        this.releaseNotes.hide();
-        this.browserView.hide();
-        this.statusBar.setFile('Welcome');
-        this.statusBar.setInternalPage('Welcome');
-        this.updateRunButtonForActiveTab();
-      } else if (active?.startsWith('__nexcode_extension__/')) {
-        this.untitledHint.hide();
-        this.showExtensionDetailsTab(active);
-      } else if (active?.startsWith('__nexcode_browser__:')) {
-        this.openUrlInBrowser(active.slice('__nexcode_browser__:'.length));
-      } else {
-        this.welcome.hide();
-
-        if (active && this.docs.isBinaryView(active)) {
-          this.untitledHint.hide();
-          this.showBinaryTab(active);
-          this.mdPreview.hide();
-          this.notebookViewer.hide();
-          this.browserView.hide();
-        } else if (this.releaseNotes.isReleaseNotesPath(active)) {
-          this.untitledHint.hide();
-          this.editor.hide();
-          this.binaryView.hide();
-          this.editorBanner.hide();
-          this.mdPreview.hide();
-          this.notebookViewer.hide();
-          this.browserView.hide();
-          void this.releaseNotes.show();
-        } else {
-          this.releaseNotes.hide();
-          this.binaryView.hide();
-          this.browserView.hide();
-          this.editor.show();
-          this.updateRunButtonForActiveTab();
-          if (!isMarkdown) {
-            this.mdPreview.hide();
-          }
-          const isNotebook = active ? /\.ipynb$/i.test(active) : false;
-          if (!isNotebook || this.notebookRawFiles.has(active!)) {
-            this.notebookViewer.hide();
-          } else {
-            const nbContent = this.editor.getContent(active!) ?? '';
-            const nbName = active!.split(/[\/\\]/).pop() ?? active!;
-            this.notebookViewer.show(nbContent, nbName);
-          }
-          this.updateUntitledHint(active ?? null);
-          this.updateBreadcrumbs(active ?? null);
-        }
-      }
-    } else {
-      document.getElementById('extension-detail-view')?.classList.add('hidden');
-      const splitRoot = document.getElementById('editor-split-root');
-      if (splitRoot) splitRoot.style.display = '';
-      this.welcome.show();
-      this.editor.hide();
-      this.untitledHint.hide();
-      this.binaryView.hide();
-      this.releaseNotes.hide();
-      this.mdPreview.hide();
-      this.notebookViewer.hide();
-      this.browserView.hide();
-      this.statusBar.setNoActiveFile();
-      this.updateBreadcrumbs(null);
-      const previewBtn = document.getElementById('btn-md-preview') as HTMLButtonElement | null;
-      if (previewBtn) previewBtn.style.display = 'none';
-      this.updateRunButtonForActiveTab();
-    }
-    requestAnimationFrame(() => {
-      this.editor.layout();
-      void this.refreshOutline();
-    });
-  }
 }
 
 void new NexusApp().init();

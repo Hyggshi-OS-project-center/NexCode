@@ -8,6 +8,7 @@ export type ShortcutAction =
   | 'openFile'
   | 'openFolder'
   | 'run'
+  | 'stopDebug'
   | 'openNexCat';
 
 export function shortcutFromInput(input: {
@@ -19,7 +20,7 @@ export function shortcutFromInput(input: {
 }): ShortcutAction | null {
   const mod = input.control || input.meta;
   const key = input.key.toLowerCase();
-  if (key === 'f5') return 'run';
+  if (key === 'f5') return input.shift ? 'stopDebug' : 'run';
 
   if (!mod) return null;
 

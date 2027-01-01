@@ -90,6 +90,7 @@ import type { GitHubRelease, ReleaseNotesInfo } from '../../shared/types';
 import { UpdateService } from '../update/UpdateService';
 import { setupHoscIpcHandlers } from './hoscHandler';
 import { createTrustedIpc, isTrustedIpcEvent } from './trustedIpc';
+import { getInstallType } from '../about/installType';
 
 const terminals = new TerminalManager();
 let currentWorkspacePath: string | null = null;
@@ -675,7 +676,7 @@ export function registerIpcHandlers(
       node: process.versions.node,
       v8: process.versions.v8,
       os: `${os.type()} ${os.arch()} ${os.release()}`,
-      installType: app.isPackaged ? 'User setup' : 'Development',
+      installType: getInstallType(app.isPackaged),
       iconUrl,
     };
   });

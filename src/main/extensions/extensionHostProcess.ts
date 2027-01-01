@@ -317,6 +317,24 @@ const webviewViewProviders = new Map<
 >();
 const webviewMessageEmitters = new Map<string, EventEmitter<unknown>>();
 let currentWorkspacePath: string | null = null;
+
+/** VS Code extension ids are case-insensitive. */
+function findExtension(id: string): ActiveExtensionRecord | undefined {
+  const wanted = id.toLowerCase();
+  return [...activeExtensions.values()].find((rec) => rec.id.toLowerCase() === wanted);
+}
+
+/** Default value declared in some loaded extension's `contributes.configuration`. */
+function configDefault(key: string): unknown {
+  for (const rec of activeExtensions.values()) {
+    const contributes = rec.manifest.contributes as { configuration?: unknown } | undefined;
+    for (const block of [contributes?.configuration ?? []].flat()) {
+      const props = (block as { properties?: Record<string, { default?: unknown }> }).properties;
+      if (props && Object.hasOwn(props, key)) return structuredClone(props[key].default);
+    }
+  }
+  return undefined;
+}
 let currentActivatingExtensionPath: string | undefined;
 let panelSeq = 1;
 
@@ -494,10 +512,14 @@ function createVsCodeShim() {
     getConfiguration: (section?: string) => ({
       get: <T>(key: string, defaultValue?: T): T | undefined => {
         const fullKey = section ? `${section}.${key}` : key;
-        return configStore.has(fullKey) ? (configStore.get(fullKey) as T) : defaultValue;
+        if (configStore.has(fullKey)) return configStore.get(fullKey) as T;
+        return (configDefault(fullKey) as T | undefined) ?? defaultValue;
       },
       has: (key: string) => configStore.has(section ? `${section}.${key}` : key),
-      inspect: (key: string) => ({ key: section ? `${section}.${key}` : key }),
+      inspect: (key: string) => {
+        const fullKey = section ? `${section}.${key}` : key;
+        return { key: fullKey, defaultValue: configDefault(fullKey), globalValue: configStore.get(fullKey) };
+      },
       update: async (key: string, value: unknown) => {
         const fullKey = section ? `${section}.${key}` : key;
         configStore.set(fullKey, value);
@@ -836,7 +858,7 @@ function createVsCodeShim() {
       }));
     },
     getExtension: (id: string) => {
-      const rec = activeExtensions.get(id);
+      const rec = findExtension(id);
       if (!rec) return undefined;
       return {
         id: rec.id,
@@ -1478,34 +1500,33 @@ async function handleActivate(msg: HostRequest): Promise<{ commands: string[] }>
   const context = createExtensionContext(id, extensionPath, manifest);
   const beforeCommands = new Set(commandRegistry.keys());
 
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const mod = require(mainPath) as {
-    activate?: (ctx: unknown) => unknown;
-    deactivate?: () => unknown;
-    default?: { activate?: (ctx: unknown) => unknown; deactivate?: () => unknown };
-  };
-  const activateFn = typeof mod?.activate === 'function' ? mod.activate : mod?.default?.activate;
-  const deactivateFn = typeof mod?.deactivate === 'function' ? mod.deactivate : mod?.default?.deactivate;
+  // Register before loading: extensions may look themselves up while their module is evaluated.
+  const record: ActiveExtensionRecord = { id, extensionPath, manifest, exports: undefined, context };
+  activeExtensions.set(id, record);
 
-  let exportsVal: unknown;
-  if (typeof activateFn === 'function') {
-    const prevExtPath = currentActivatingExtensionPath;
-    currentActivatingExtensionPath = extensionPath;
-    try {
-      exportsVal = await activateFn(context);
-    } finally {
-      currentActivatingExtensionPath = prevExtPath;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require(mainPath) as {
+      activate?: (ctx: unknown) => unknown;
+      deactivate?: () => unknown;
+      default?: { activate?: (ctx: unknown) => unknown; deactivate?: () => unknown };
+    };
+    const activateFn = typeof mod?.activate === 'function' ? mod.activate : mod?.default?.activate;
+    record.deactivate = typeof mod?.deactivate === 'function' ? mod.deactivate : mod?.default?.deactivate;
+
+    if (typeof activateFn === 'function') {
+      const prevExtPath = currentActivatingExtensionPath;
+      currentActivatingExtensionPath = extensionPath;
+      try {
+        record.exports = await activateFn(context);
+      } finally {
+        currentActivatingExtensionPath = prevExtPath;
+      }
     }
+  } catch (error) {
+    activeExtensions.delete(id);
+    throw error;
   }
-
-  activeExtensions.set(id, {
-    id,
-    extensionPath,
-    manifest,
-    exports: exportsVal,
-    deactivate: deactivateFn,
-    context,
-  });
 
   const registeredCommands = [...commandRegistry.keys()].filter((c) => !beforeCommands.has(c));
   return { commands: registeredCommands };

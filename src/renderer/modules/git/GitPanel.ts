@@ -175,6 +175,9 @@ export class GitPanel {
     const ahead = this.status.ahead ?? 0;
     const behind = this.status.behind ?? 0;
     const syncBadge = ahead > 0 || behind > 0 ? ` ↑${ahead} ↓${behind}` : '';
+    // nothing left to commit: the main button pushes or syncs, like VS Code
+    const canSync = totalChanges === 0 && (ahead > 0 || behind > 0);
+    const mainLabel = !canSync ? 'Commit' : behind > 0 ? `Sync Changes ↓${behind} ↑${ahead}` : `Push ${ahead} ↑`;
 
     this.mountEl.innerHTML = `
       <div class="git-panel">
@@ -225,9 +228,9 @@ export class GitPanel {
             </button>
           </div>
           <div class="git-commit-btn-group">
-            <button type="button" class="git-commit-main-btn" id="btn-git-commit" title="Commit (Ctrl+Enter)">
+            <button type="button" class="git-commit-main-btn" id="btn-git-commit" title="${canSync ? mainLabel : 'Commit (Ctrl+Enter)'}" ${canSync ? 'data-sync="true"' : ''}>
               <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M13.78 4.22a.75.75 0 010 1.06l-7.25 7.25a.75.75 0 01-1.06 0L2.22 9.28a.75.75 0 011.06-1.06L6 10.94l6.72-6.72a.75.75 0 011.06 0z"/></svg>
-              <span>Commit</span>
+              <span>${mainLabel}</span>
             </button>
             <button type="button" class="git-commit-split-dropdown-btn" id="btn-git-commit-dropdown" title="More Commit Options">
               <svg viewBox="0 0 16 16" width="10" height="10" fill="currentColor"><path d="M4.427 6.427l3.396 3.396a.25.25 0 00.354 0l3.396-3.396A.25.25 0 0011.396 6H4.604a.25.25 0 00-.177.427z"/></svg>
@@ -464,7 +467,11 @@ export class GitPanel {
     }
 
     // Commit button & dropdown
-    this.mountEl.querySelector('#btn-git-commit')?.addEventListener('click', () => void this.performCommit(false));
+    this.mountEl.querySelector<HTMLButtonElement>('#btn-git-commit')?.addEventListener('click', (e) => {
+      const button = e.currentTarget as HTMLButtonElement;
+      if (button.dataset.sync) void this.syncChanges(button);
+      else void this.performCommit(false);
+    });
     const commitDropdownBtn = this.mountEl.querySelector('#btn-git-commit-dropdown');
     const commitDropdownMenu = this.mountEl.querySelector('#git-commit-dropdown-menu');
     if (commitDropdownBtn && commitDropdownMenu) {
@@ -1050,6 +1057,21 @@ export class GitPanel {
       default:
         break;
     }
+  }
+
+  private async syncChanges(button: HTMLButtonElement): Promise<void> {
+    const cwd = this.workspacePath;
+    if (!cwd) return;
+    button.disabled = true;
+    try {
+      let result = (this.status?.behind ?? 0) > 0 ? await window.electronAPI.gitPull(cwd) : null;
+      if (!result || result.code === 0) result = await window.electronAPI.gitPush(cwd);
+      if (result.code !== 0) alert(result.stderr || result.stdout || 'Git sync failed.');
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Git sync failed.');
+    }
+    await this.refresh();
+    button.disabled = false;
   }
 
   private async performCommit(andPush = false, amend = false): Promise<void> {

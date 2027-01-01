@@ -1,3 +1,6 @@
+import { getExtensionWallpapers } from '../wallpaper/extensionWallpapers';
+import { saveWallpaperFile, youtubeId } from '../wallpaper/WallpaperEngine';
+import type { WallpaperSettings } from '../../../shared/types';
 /**
  * Settings panel — opens as a full-page tab inside the editor area.
  * Layout: left category nav + right scrollable content pane (VS Code style).
@@ -113,6 +116,8 @@ const CATEGORIES: { id: SettingsCategory; label: string }[] = [
   { id: 'extensions', label: 'Extensions' },
   { id: 'advanced', label: 'Advanced' },
 ];
+
+const WALLPAPER: WallpaperSettings = { enabled: false, type: 'gradient', speed: 1, sound: false, focusMode: true, uiOpacity: 0.92 };
 
 export class SettingsPanel {
   private container: HTMLElement;
@@ -398,6 +403,23 @@ export class SettingsPanel {
     `;
   }
 
+  private renderWallpaper(s: AppSettings): string {
+    const w = { ...WALLPAPER, ...s.wallpaper };
+    const select = (id: string, value: unknown, options: [unknown, string][]) =>
+      `<select id="${id}">${options.map(([v, l]) => `<option value="${v}" ${v === value ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+    const onOff: [unknown, string][] = [[true, 'On'], [false, 'Off']];
+    return `<h3 class="stab-subsection-title">Live Wallpaper</h3>
+      ${this.row('Wallpaper', select('wp-enabled', w.enabled, onOff))}
+      ${this.row('Style', select('wp-type', w.type === 'media' && w.source && !w.source.startsWith('lib:') ? `ext:${w.source}` : w.type, [['gradient', 'Dynamic gradient'], ['particles', 'Particles'], ['rain', 'Neon rain'], ['media', 'Video or GIF'], ...(w.type === 'youtube' ? [['youtube', 'YouTube link'] as [unknown, string]] : []), ...getExtensionWallpapers().map((x): [unknown, string] => [`ext:${x.id}`, x.label])]))}
+      ${this.row('Video / GIF file', '<input type="file" id="wp-file" accept="video/mp4,video/webm,image/gif,image/png,image/jpeg,image/webp" />')}
+      ${this.row('YouTube link', `<input type="url" id="wp-youtube" placeholder="Paste a link and press Enter" value="${w.type === 'youtube' && w.source ? `https://youtu.be/${w.source}` : ''}" />`, 'Streams from YouTube. Needs an internet connection.')}
+      ${this.row('Speed', select('wp-speed', w.speed, [[0, 'Still'], [0.5, 'Slow'], [1, 'Normal'], [1.5, 'Fast']]))}
+      ${this.row('Video sound', select('wp-sound', w.sound, onOff))}
+      ${this.row('Focus Mode', select('wp-focusMode', w.focusMode, onOff), 'Hide the wallpaper while you type in the editor.')}
+      ${this.row('Interface opacity', select('wp-uiOpacity', w.uiOpacity, [[0.92, '92%'], [0.85, '85%'], [0.75, '75%']]))}
+      ${this.row('Window opacity', select('wp-window', s.windowOpacity ?? 1, [[1, '100%'], [0.95, '95%'], [0.88, '88%'], [0.8, '80%']]), 'See your desktop through the window. Windows and macOS only.')}`;
+  }
+
   private renderAppearance(s: AppSettings): string {
     return `
       <h2 class="stab-section-title">Appearance</h2>
@@ -407,6 +429,8 @@ export class SettingsPanel {
       ${this.row('File Icon Theme', `
         <select id="set-iconTheme">${this.renderIconThemeOptions(s.iconTheme ?? 'default')}</select>
       `, 'Choose icons for files and folders. Install .vsix or .hsixet icon themes to add more.')}
+      <div class="stab-divider"></div>
+      ${this.renderWallpaper(s)}
       <div class="stab-divider"></div>
       <h3 class="stab-subsection-title">Font</h3>
       ${this.row('Editor Font', `
@@ -807,6 +831,47 @@ export class SettingsPanel {
   // ── Bind controls ──────────────────────────────────────────────────────────
   private bindControls(s: AppSettings): void {
     // Appearance
+    const wp = (patch: Partial<WallpaperSettings>) => {
+      // read the latest value, not `s` from the last render
+      const latest = this.activeScope === 'workspace' ? { ...this.current, ...this.workspaceOverrides } : this.current;
+      // do not re-render the panel, to keep the scroll position
+      this.patch({ wallpaper: { ...WALLPAPER, ...latest.wallpaper, ...patch } });
+    };
+    for (const key of ['enabled', 'type', 'speed', 'sound', 'focusMode', 'uiOpacity'] as const) {
+      this.bind(`wp-${key}`, 'change', el => {
+        const raw = (el as HTMLSelectElement).value;
+        if (key !== 'type') wp({ [key]: JSON.parse(raw) });
+        else if (raw === 'youtube') return;
+        else if (raw.startsWith('ext:')) wp({ type: 'media', source: raw.slice(4), enabled: true });
+        else wp({ type: raw as WallpaperSettings['type'], source: undefined });
+      });
+    }
+    this.bind('wp-window', 'change', el => this.patch({ windowOpacity: Number((el as HTMLSelectElement).value) }));
+    this.bind('wp-youtube', 'change', el => {
+      const input = el as HTMLInputElement;
+      const id = youtubeId(input.value.trim());
+      input.setCustomValidity(id || !input.value ? '' : 'That is not a YouTube video link.');
+      input.reportValidity();
+      if (!id) return;
+      wp({ enabled: true, type: 'youtube', source: id });
+      const type = document.getElementById('wp-type') as HTMLSelectElement | null;
+      if (type && !type.querySelector('option[value="youtube"]')) type.add(new Option('YouTube link', 'youtube'));
+      if (type) type.value = 'youtube';
+      const enabled = document.getElementById('wp-enabled') as HTMLSelectElement | null;
+      if (enabled) enabled.value = 'true';
+    });
+    this.bind('wp-file', 'change', el => {
+      const file = (el as HTMLInputElement).files?.[0];
+      if (!file) return;
+      void saveWallpaperFile(file).then((key) => {
+        wp({ enabled: true, type: 'media', source: key });
+        for (const [id, value] of [['wp-enabled', 'true'], ['wp-type', 'media']]) {
+          const select = document.getElementById(id) as HTMLSelectElement | null;
+          if (select) select.value = value;
+        }
+        window.dispatchEvent(new Event('nx-wallpaper-file'));
+      });
+    });
     this.bind('set-theme', 'change', el => this.patch({ theme: (el as HTMLSelectElement).value as AppTheme }));
     this.bind('set-iconTheme', 'change', el => this.patch({ iconTheme: (el as HTMLSelectElement).value }));
     this.bind('set-fontFamily', 'change', el => this.patch({ fontFamily: (el as HTMLSelectElement).value }));

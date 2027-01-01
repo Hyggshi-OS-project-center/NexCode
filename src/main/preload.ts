@@ -94,6 +94,7 @@ const api: ElectronAPI = {
     ipcRenderer.invoke('settings:get-workspace', workspacePath ?? null) as Promise<Partial<AppSettings>>,
   setWorkspaceSettings: (partial, workspacePath) =>
     ipcRenderer.invoke('settings:set-workspace', partial, workspacePath ?? null) as Promise<Partial<AppSettings>>,
+  setWindowOpacity: (value: number) => ipcRenderer.send('window:opacity', value),
   minimizeWindow: () => ipcRenderer.send('window:minimize'),
   maximizeWindow: () => ipcRenderer.send('window:maximize'),
   closeWindow: () => ipcRenderer.send('window:close'),
@@ -159,6 +160,9 @@ const api: ElectronAPI = {
   gitLog: (cwd, maxCount) => ipcRenderer.invoke('git:log', cwd, maxCount) as Promise<GitCommitItem[]>,
   gitDiff: (cwd, filePath, staged) => ipcRenderer.invoke('git:diff', cwd, filePath, staged) as Promise<string>,
   gitFileAtHead: (cwd, filePath) => ipcRenderer.invoke('git:fileAtHead', cwd, filePath) as Promise<string | null>,
+  searchWorkspace: (root, query, options) => ipcRenderer.invoke('search:workspace', root, query, options),
+  replaceInWorkspace: (root, query, replacement, options) => ipcRenderer.invoke('search:replace', root, query, replacement, options),
+  gitImage: (cwd, filePath, version) => ipcRenderer.invoke('git:image', cwd, filePath, version) as Promise<string | null>,
   gitPull: (cwd) => ipcRenderer.invoke('git:pull', cwd) as Promise<GitExecResult>,
   gitPush: (cwd) => ipcRenderer.invoke('git:push', cwd) as Promise<GitExecResult>,
   gitFetch: (cwd) => ipcRenderer.invoke('git:fetch', cwd) as Promise<GitExecResult>,

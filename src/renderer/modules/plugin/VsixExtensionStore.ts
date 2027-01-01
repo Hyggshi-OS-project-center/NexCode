@@ -1,3 +1,4 @@
+import { registerExtensionWallpapers, removeExtensionWallpapers } from '../wallpaper/extensionWallpapers';
 /**
  * Loads .vsix convenience store extensions from the workspace.
  */
@@ -306,6 +307,7 @@ export class VsixExtensionStore {
     }
 
     await host.unregister(extensionId);
+    removeExtensionWallpapers(extensionId);
 
     const removedIconThemeIds: string[] = [];
     for (const [themeId, theme] of this.iconThemes) {
@@ -423,7 +425,14 @@ export class VsixExtensionStore {
     const iconThemes = await this.loadIconThemes(manifest, zipFiles, vsixPath);
     const colorThemes = await this.loadColorThemes(manifest, zipFiles, vsixPath);
     const activityBarItems = this.resolveActivityBarItems(manifest, zipFiles, iconUrl);
+    const wallpaperCount = registerExtensionWallpapers(
+      manifest.id,
+      (manifest.contributes as { wallpapers?: unknown } | undefined)?.wallpapers,
+      zipFiles,
+      manifest.baseDir,
+    );
     const hasDeclarativeAssets =
+      wallpaperCount > 0 ||
       iconThemes.length > 0 ||
       colorThemes.length > 0 ||
       Boolean(manifest.theme?.trim()) ||

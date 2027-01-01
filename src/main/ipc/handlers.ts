@@ -3,6 +3,9 @@
  */
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import fs from 'fs/promises';
+import { replaceInWorkspace, searchWorkspace } from '../search/searchService';
+import type { SearchOptions } from '../../shared/types';
+import { execFile } from 'node:child_process';
 import https from 'https';
 import os from 'os';
 import path from 'path';
@@ -493,6 +496,9 @@ export function registerIpcHandlers(
     return saveWorkspaceSettings(target, partial);
   });
 
+  safeIpc.on('window:opacity', (e, value: number) => {
+    BrowserWindow.fromWebContents(e.sender)?.setOpacity(Math.min(1, Math.max(0.6, Number(value) || 1)));
+  });
   safeIpc.on('window:minimize', (e) => {
     (BrowserWindow.fromWebContents(e.sender) ?? getWindow())?.minimize();
   });
@@ -731,6 +737,28 @@ export function registerIpcHandlers(
     gitDiff(cwd, filePath, staged),
   );
   safeIpc.handle('git:fileAtHead', async (_e, cwd: string, filePath: string) => gitFileAtHead(cwd, filePath));
+  safeIpc.handle('search:workspace', (_e, root: string, query: string, o: SearchOptions) => searchWorkspace(root, query, o));
+  safeIpc.handle('search:replace', (_e, root: string, query: string, replacement: string, o: SearchOptions) =>
+    replaceInWorkspace(root, query, replacement, o));
+  // image as a data URL from HEAD, the index or the working tree
+  safeIpc.handle('git:image', async (_e, cwd: string, filePath: string, version: 'head' | 'index' | 'worktree') => {
+    const rel = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (rel.split('/').includes('..')) return null;
+    const ext = path.extname(rel).slice(1).toLowerCase();
+    const type = ext === 'jpg' ? 'jpeg' : ext === 'ico' ? 'x-icon' : ext;
+    try {
+      const data = version === 'worktree'
+        ? await fs.readFile(path.join(cwd, rel))
+        : await new Promise<Buffer>((resolve, reject) => {
+          execFile('git', ['show', `${version === 'head' ? 'HEAD' : ''}:./${rel}`],
+            { cwd, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 },
+            (error, stdout) => (error ? reject(error) : resolve(stdout)));
+        });
+      return `data:image/${type};base64,${data.toString('base64')}`;
+    } catch {
+      return null; // new or deleted file
+    }
+  });
   safeIpc.handle('git:pull', async (_e, cwd: string) => gitPull(cwd));
   safeIpc.handle('git:push', async (_e, cwd: string) => gitPush(cwd));
   safeIpc.handle('git:fetch', async (_e, cwd: string) => gitFetch(cwd));

@@ -67,8 +67,11 @@ export class MarkdownPreview {
     panel.innerHTML = `
       <div class="md-preview-header">
         <div class="md-preview-header-left">
-          <svg class="md-preview-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <path fill="currentColor" d="M14 2H2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1zM2 3h12v10H2V3zm2 2v1h3v5H8V6h3V5H4z"/>
+          <svg class="md-preview-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6.5 13.5h-4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1V7"/>
+            <path d="M4 5.5h6M4 8h2.5M4 10.5h2"/>
+            <circle cx="10.75" cy="10.75" r="2.75"/>
+            <path d="M12.8 12.8l2 2"/>
           </svg>
           <span class="md-preview-title" id="md-preview-filename">PREVIEW</span>
         </div>

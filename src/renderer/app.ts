@@ -35,6 +35,10 @@ import { TabBrowser } from './modules/tabs/TabBrowser';
 import { TerminalModule } from './modules/terminal/TerminalModule';
 import { joinPath, basename } from './utils/pathUtils';
 import { SearchReplace } from './modules/search/SearchReplace';
+import { WallpaperEngine } from './modules/wallpaper/WallpaperEngine';
+import { WallpaperPanel } from './modules/wallpaper/WallpaperPanel';
+import { ImageDiffView } from './modules/editor/ImageDiffView';
+import { SearchPanel } from './modules/search/SearchPanel';
 import { SettingsPanel, type InstalledExtensionSummary } from './modules/settings/SettingsPanel';
 import { WELCOME_TAB_PATH, WelcomeScreen } from './modules/welcome/WelcomeScreen';
 import { StatusBar } from './modules/statusbar/StatusBar';
@@ -85,13 +89,14 @@ import splashImageRandom4Url from '@icons/loading/my-splash-Random4.webp?url';
 import splashImageRandom5Url from '@icons/loading/my-splash-Random5.webp?url';
 import splashImageRandom6Url from '@icons/loading/my-splash-Random6.webp?url';
 import splashImageRandom7Url from '@icons/loading/my-splash-Random7.webp?url';
+import splashImageRandom8Url from '@icons/loading/my-splash-Random8.webp?url';
 import { captureDirectoryFiles, captureSingleFile, readDir as bReadDir, readFileContentAsync as bReadFile, exists as bExists, stat as bStat, writeFile as bWriteFile, mkdir as bMkdir, unlink as bUnlink, rename as bRename, reset as bReset, createFileBlobUrl as bCreateBlobUrl, getWorkspaceRoot as bGetWorkspaceRoot, BrowserFileEntry } from './browserFs';
 import { downloadSingleFile, downloadFolderAsZip, exportWorkspaceAsZip, importZipArchive } from './utils/webZipExport';
 import { SessionManager } from './modules/session/SessionManager';
 
 declare const __NEXCODE_VERSION__: string;
 
-const splashImageUrls = [splashImageRandom1Url, splashImageRandom2Url, splashImageRandom3Url, splashImageRandom4Url, splashImageRandom5Url, splashImageRandom6Url, splashImageRandom7Url] as const;
+const splashImageUrls = [splashImageRandom1Url, splashImageRandom2Url, splashImageRandom3Url, splashImageRandom4Url, splashImageRandom5Url, splashImageRandom6Url, splashImageRandom7Url, splashImageRandom8Url] as const;
 const WEB_SETTINGS_STORAGE_KEY = 'nexcode.web-settings.v1';
 
 function getRandomSplashImageUrl(): string {
@@ -560,6 +565,8 @@ class NexusApp {
   private terminal!: TerminalModule;
   private search!: SearchReplace;
   private settingsPanel!: SettingsPanel;
+  private wallpaper = new WallpaperEngine();
+  private wallpaperPanel?: WallpaperPanel;
   private welcome!: WelcomeScreen;
   private statusBar!: StatusBar;
   private contextMenu!: ContextMenu;
@@ -929,6 +936,10 @@ class NexusApp {
       splash.setStatus('Loading search & replace…');
       this.search = new SearchReplace(this.editor);
 
+      void this.wallpaper.apply(this.settings.wallpaper, this.settings.reducedMotion);
+      window.electronAPI.setWindowOpacity?.(this.settings.windowOpacity ?? 1);
+      window.addEventListener('nx-wallpaper-file', () =>
+        void this.wallpaper.apply(this.settings.wallpaper, this.settings.reducedMotion, true));
       splash.setStatus('Loading settings panel…');
       // Settings panel renders inside the full-page #settings-view tab
       this.settingsPanel = new SettingsPanel('settings-view', this.settings, (partial) =>
@@ -1005,7 +1016,13 @@ class NexusApp {
       const SETTINGS_PATH = '__nexcode_settings__';
 
       this.tabs.on('select', (path) => {
-        if (path.startsWith('__nexcode_extension__/')) {
+        this.hideInactiveGitDiff();
+        if (path.startsWith('__nexcode_diff__:')) {
+          document.getElementById('settings-view')?.classList.add('hidden');
+          document.getElementById('extension-detail-view')?.classList.add('hidden');
+          document.getElementById('editor-split-root')!.style.display = '';
+          void this.showGitDiff(path);
+        } else if (path.startsWith('__nexcode_extension__/')) {
           this.showExtensionDetailsTab(path);
         } else if (path === SETTINGS_PATH) {
           // Show settings view, hide Monaco
@@ -1428,7 +1445,7 @@ class NexusApp {
   }
 
   private syncActivityPanel(panel: string): void {
-    const known = new Set(['explorer', 'search', 'extensions', 'git', 'chat', 'debug', 'settings']);
+    const known = new Set(['explorer', 'search', 'extensions', 'git', 'chat', 'debug', 'settings', 'wallpaper']);
     if (!known.has(panel) && !panel.startsWith('ext:')) return;
     document.querySelectorAll('.activity-item').forEach((b) => {
       b.classList.toggle('active', (b as HTMLElement).dataset.panel === panel);
@@ -1662,7 +1679,7 @@ class NexusApp {
 
     const title = document.getElementById('sidebar-title')!;
     const isExtPanel = panel.startsWith('ext:');
-    (['explorer', 'search', 'extensions', 'git', 'debug', 'settings'] as const).forEach((id) => {
+    (['explorer', 'search', 'extensions', 'git', 'debug', 'settings', 'wallpaper'] as const).forEach((id) => {
       document.getElementById(`panel-${id}`)?.classList.toggle('hidden', id !== panel);
     });
     const extViewPanel = document.getElementById('panel-ext-view');
@@ -1674,7 +1691,7 @@ class NexusApp {
     requestAnimationFrame(() => requestAnimationFrame(() => this.tabs.refreshIcons()));
 
     const openFolderBtn = document.getElementById('btn-open-folder');
-    openFolderBtn?.classList.toggle('hidden', panel === 'git' || panel === 'debug' || panel === 'extensions' || isExtPanel);
+    openFolderBtn?.classList.toggle('hidden', panel === 'git' || panel === 'debug' || panel === 'extensions' || panel === 'wallpaper' || isExtPanel);
 
     if (isExtPanel && extViewPanel) {
       this.explorer.hide();
@@ -1712,15 +1729,12 @@ class NexusApp {
     } else if (panel === 'search') {
       title.textContent = 'SEARCH';
       this.explorer.hide();
-      const searchPanel = document.getElementById('panel-search')!;
-      if (!searchPanel.querySelector('.search-sidebar')) {
-        searchPanel.innerHTML = `
-          <div class="search-sidebar">
-            <p>Use <kbd>Ctrl</kbd>+<kbd>F</kbd> (find) or <kbd>Ctrl</kbd>+<kbd>H</kbd> (replace) in the editor toolbar.</p>
-            <input type="text" placeholder="Search in files (coming soon)" disabled />
-          </div>
-        `;
-      }
+      this.searchPanel ??= new SearchPanel(document.getElementById('panel-search')!, {
+        root: () => this.workspacePath,
+        hasUnsaved: () => this.dirtyFiles.size > 0,
+        open: (path, line, column) => void this.openFile(path).then(() => this.editor.revealLine(line, column)),
+      });
+      requestAnimationFrame(() => this.searchPanel?.focus());
     } else if (panel === 'git') {
       title.textContent = 'SOURCE CONTROL';
       this.explorer.hide();
@@ -1728,6 +1742,15 @@ class NexusApp {
       this.settingsPanel.setWorkspacePath(this.workspacePath);
       this.editor.setWorkspacePath(this.workspacePath);
       void this.gitPanel.refresh().then((s) => this.statusBar.setBranch(s?.branch ?? null, s?.isRepo));
+    } else if (panel === 'wallpaper') {
+      title.textContent = 'WALLPAPER';
+      this.explorer.hide();
+      this.wallpaperPanel ??= new WallpaperPanel(
+        document.getElementById('panel-wallpaper')!,
+        () => this.settings.wallpaper,
+        (wallpaper) => this.applySettings({ wallpaper }),
+      );
+      void this.wallpaperPanel.render();
     } else if (panel === 'debug') {
       title.textContent = 'RUN AND DEBUG';
       this.explorer.hide();
@@ -1768,14 +1791,57 @@ class NexusApp {
   }
 
   /** Apply agent tool results — show diff review for writes, open reads, run commands. */
+  private shownDiff: string | null = null;
+  private imageDiff = new ImageDiffView();
+  private searchPanel?: SearchPanel;
+
   private async openGitDiff(relPath: string, staged: boolean): Promise<void> {
     if (!this.workspacePath) {
       await this.openFile(relPath);
       return;
     }
 
+    // video and other binary files cannot be text-diffed: open them in a viewer
+    if (/\.(icns|mp4|webm|mp3|wav|pdf|zip|gz|7z|vsix|hsixet|exe|dll|so|bin|woff2?|ttf|otf)$/i.test(relPath)) {
+      await this.openFile(`${this.workspacePath.replace(/[\\/]+$/, '')}/${relPath.replace(/\\/g, '/').replace(/^\/+/, '')}`);
+      return;
+    }
+    const path = `__nexcode_diff__:${staged ? 's' : 'w'}:${relPath}`;
+    this.tabs.openTab(path, { preview: true });
+    this.shownDiff = null; // clicking the file again reloads its content
+    this.tabs.setActive(path);
+  }
+
+  /** Close the diff view when the diff tab is no longer active. */
+  private hideInactiveGitDiff(): void {
+    this.imageDiff.hideUnless(this.tabs.getActivePath());
+    if (this.shownDiff && this.tabs.getActivePath() !== this.shownDiff) this.diffEditor.hide();
+  }
+
+  private async showGitDiff(path: string): Promise<void> {
+    if (!this.workspacePath || this.shownDiff === path) return;
+    const staged = path.startsWith('__nexcode_diff__:s:');
+    const relPath = path.slice('__nexcode_diff__:s:'.length);
     const normalizedRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
     const fullPath = `${this.workspacePath.replace(/[\\/]+$/, '')}/${normalizedRel}`;
+
+    if (/\.(png|jpe?g|gif|webp|bmp|ico)$/i.test(normalizedRel)) {
+      const version = staged ? 'index' : 'worktree';
+      const [before, after] = await Promise.all([
+        window.electronAPI.gitImage?.(this.workspacePath, normalizedRel, 'head'),
+        window.electronAPI.gitImage?.(this.workspacePath, normalizedRel, version),
+      ]);
+      if (this.tabs.getActivePath() !== path) return;
+      this.diffEditor.hide();
+      this.welcome.hide();
+      this.mdPreview.hide();
+      this.binaryView.hide();
+      this.notebookViewer.hide();
+      this.releaseNotes.hide();
+      this.browserView.hide();
+      this.imageDiff.show(path, before ?? null, after ?? null);
+      return;
+    }
 
     let originalContent = '';
     try {
@@ -1792,6 +1858,15 @@ class NexusApp {
       modifiedContent = '';
     }
 
+    // the user may have switched tabs while files were loading
+    if (this.tabs.getActivePath() !== path) return;
+    this.welcome.hide();
+    this.mdPreview.hide();
+    this.binaryView.hide();
+    this.notebookViewer.hide();
+    this.releaseNotes.hide();
+    this.browserView.hide();
+    this.shownDiff = null;
     this.diffEditorActive = true;
     this.diffEditor.showReadOnlyDiff({
       filePath: fullPath,
@@ -1804,8 +1879,13 @@ class NexusApp {
       },
       onHide: () => {
         this.diffEditorActive = false;
+        const wasShown = this.shownDiff === path;
+        this.shownDiff = null;
+        // × or Esc on the diff tab also closes the tab
+        if (wasShown && this.tabs.getActivePath() === path) void this.tabs.closeTab(path);
       },
     });
+    this.shownDiff = path;
   }
 
   private async handleAgentActions(actions: AiAgentAction[]): Promise<void> {
@@ -3142,6 +3222,8 @@ class NexusApp {
       this.applyActiveColorTheme();
       document.body.classList.toggle('reduce-motion', this.settings.reducedMotion ?? false);
       this.applyGlobalFont();
+      void this.wallpaper.apply(this.settings.wallpaper, this.settings.reducedMotion);
+      window.electronAPI.setWindowOpacity?.(this.settings.windowOpacity ?? 1);
       this.editor.applySettings(this.settings);
       this.idleEasterEgg.setEnabled(this.settings.easterEggEnabled ?? true);
       if (partial.showHiddenFiles !== undefined) {
@@ -3219,7 +3301,7 @@ class NexusApp {
   }
 
   private syncSessionState(): void {
-    const openTabs = this.tabs.getTabs().map((t) => ({
+    const openTabs = this.tabs.getTabs().filter((t) => !t.path.startsWith('__nexcode_diff__:')).map((t) => ({
       path: t.path,
       name: t.name,
       isDirty: this.dirtyFiles.has(t.path),
@@ -3995,7 +4077,12 @@ class NexusApp {
       return;
     }
 
+    if (path.startsWith('__nexcode_diff__:')) {
+      this.tabs.setActive(path);
+      return;
+    }
     this.tabs.openTab(path, { preview });
+    this.hideInactiveGitDiff();
     document.getElementById('extension-detail-view')?.classList.add('hidden');
     this.statusBar.setFile(path);
     this.welcome.hide();
@@ -4130,8 +4217,8 @@ class NexusApp {
     if (previewBtn) previewBtn.style.display = isMarkdown ? '' : 'none';
     if (isMarkdown && this.mdPreview.isVisible()) {
       const filename = path.split(/[\/\\]/).pop() ?? '';
-      this.mdPreview.update(content, path);
-      this.mdPreview.setTitle(filename);
+      // editor.show() above revealed Monaco again; hide it so the minimap stays off the preview
+      this.mdPreview.show(content, filename, path);
     } else if (!isMarkdown) {
       this.mdPreview.hide();
     }
@@ -5196,6 +5283,8 @@ class NexusApp {
       this.untitledHint.hide();
       this.binaryView.hide();
       this.editorBanner.hide();
+      this.diffEditor.hide();
+      this.diffEditorActive = false;
       this.welcome.show();
     }
     this.updateViewState();
@@ -5320,6 +5409,7 @@ class NexusApp {
   }
 
   private updateViewState(): void {
+    this.hideInactiveGitDiff();
     if (this.tabs.hasTabs()) {
       const active = this.tabs.getActivePath();
       const isMarkdown = active ? /\.md$/i.test(active) : false;

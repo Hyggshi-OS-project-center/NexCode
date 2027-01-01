@@ -88,7 +88,9 @@ export class TabManager {
     const virtualUntitledMatch = /^untitled:(Untitled-\d+)$/i.exec(path);
     const untitledMatch = /^untitled-(\d+)\.txt$/i.exec(fileBase);
     const name =
-      path === RELEASE_NOTES_TAB_PATH
+      path.startsWith('__nexcode_diff__:')
+        ? `${fileBase.replace(/^__nexcode_diff__:[sw]:/, '')} (Diff)`
+        : path === RELEASE_NOTES_TAB_PATH
         ? "What's New"
         : path === WELCOME_TAB_PATH
             ? 'Welcome'

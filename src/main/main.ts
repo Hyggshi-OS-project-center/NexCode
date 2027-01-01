@@ -4,7 +4,7 @@
  * Private Bytes on Windows / RSS-minus-shared on Linux with an empty
  * workspace, no terminal, no extension host, devtools closed.
  */
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell, type NativeImage } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell, type NativeImage, session } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { registerIpcHandlers, shutdownTerminals } from './ipc/handlers';
@@ -597,4 +597,12 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit();
   }
+});
+
+// YouTube refuses embeds (error 153) when a file:// page sends no Referer
+app.whenReady().then(() => {
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['https://www.youtube-nocookie.com/embed/*'] },
+    (details, done) => done({ requestHeaders: { ...details.requestHeaders, Referer: 'https://github.com/Hyggshi-OS-project-center/NexCode' } }),
+  );
 });

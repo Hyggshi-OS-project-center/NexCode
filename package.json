@@ -44,6 +44,7 @@
     "rebuild:native:offline": "node scripts/rebuild-native-offline.mjs",
     "start": "node scripts/start-electron.mjs",
     "startno-sandbox": "node scripts/start-electron.mjs --no-sandbox",
+    "startx11": "node scripts/start-electron.mjs --ozone-platform=x11",
     "test": "npm run build:main && node --test tests/*.test.cjs",
     "check": "npm run typecheck && npm run build:main && npm run build:renderer",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit"

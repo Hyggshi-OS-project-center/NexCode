@@ -123,7 +123,29 @@ export interface ShellAdapter {
   getParentPathHint(cwd: string | null): string | null;
 }
 
+export interface SearchOptions { matchCase: boolean; wholeWord: boolean; regex: boolean }
+export interface SearchMatch { line: number; column: number; before: string; match: string; after: string }
+export interface SearchResult {
+  files: { path: string; relative: string; matches: SearchMatch[] }[];
+  total: number;
+  truncated: boolean;
+}
+
+export interface WallpaperSettings {
+  enabled: boolean;
+  type: 'gradient' | 'particles' | 'rain' | 'media' | 'youtube';
+  speed: number;
+  sound: boolean;
+  focusMode: boolean;
+  uiOpacity: number;
+  /** Extension or upload wallpaper id; empty = the legacy selected file. */
+  source?: string;
+}
+
 export interface AppSettings {
+  wallpaper?: WallpaperSettings;
+  /** Whole-window opacity (Windows/macOS). */
+  windowOpacity?: number;
   theme: AppTheme;
   /** Active file icon theme id ('default' for built-in NexCode icons). */
   iconTheme?: string;
@@ -690,6 +712,7 @@ export interface ElectronAPI {
   ensureSettingsJson?: (scope: 'user' | 'workspace', workspacePath?: string | null) => Promise<string>;
   getWorkspaceSettings?: (workspacePath?: string | null) => Promise<Partial<AppSettings>>;
   setWorkspaceSettings?: (partial: Partial<AppSettings>, workspacePath?: string | null) => Promise<Partial<AppSettings>>;
+  setWindowOpacity?: (value: number) => void;
   minimizeWindow: () => void;
   maximizeWindow: () => void;
   closeWindow: () => void;
@@ -723,6 +746,9 @@ export interface ElectronAPI {
   gitLog: (cwd: string, maxCount?: number) => Promise<GitCommitItem[]>;
   gitDiff: (cwd: string, filePath?: string, staged?: boolean) => Promise<string>;
   gitFileAtHead: (cwd: string, filePath: string) => Promise<string | null>;
+  searchWorkspace?: (root: string, query: string, options: SearchOptions) => Promise<SearchResult>;
+  replaceInWorkspace?: (root: string, query: string, replacement: string, options: SearchOptions) => Promise<number>;
+  gitImage?: (cwd: string, filePath: string, version: 'head' | 'index' | 'worktree') => Promise<string | null>;
   gitPull: (cwd: string) => Promise<GitExecResult>;
   gitPush: (cwd: string) => Promise<GitExecResult>;
   gitFetch: (cwd: string) => Promise<GitExecResult>;

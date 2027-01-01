@@ -2,23 +2,7 @@
  * NexCode IDE — renderer entry point orchestrating all UI modules.
  */
 import './monaco-setup';
-import type {
-  AiAgentAction,
-  AiChatAttachment,
-  AiChatMessage,
-  AiChatResult,
-  AiEditorContext,
-  AppSettings,
-  AppTheme,
-  CodeValidationResult,
-  ElectronAPI,
-  FileStatResult,
-  MarketplaceExtensionDetails,
-  MarketplaceExtensionResult,
-  MediaKind,
-  OpenPathsPayload,
-  ReadFileForEditorResult,
-} from '../shared/types';
+import type { AiAgentAction, AppSettings, AppTheme, FileStatResult, MarketplaceExtensionDetails, MarketplaceExtensionResult, MediaKind, OpenPathsPayload, ReadFileForEditorResult } from '../shared/types';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import { EditorManager } from './modules/editor/EditorManager';
 import { EditorIdleEasterEgg } from './modules/editor/EditorIdleEasterEgg';
@@ -33,7 +17,7 @@ import { Explorer } from './modules/explorer/Explorer';
 import { TabManager } from './modules/tabs/TabManager';
 import { TabBrowser } from './modules/tabs/TabBrowser';
 import { TerminalModule } from './modules/terminal/TerminalModule';
-import { joinPath, basename } from './utils/pathUtils';
+import { basename } from './utils/pathUtils';
 import { SearchReplace } from './modules/search/SearchReplace';
 import { WallpaperEngine } from './modules/wallpaper/WallpaperEngine';
 import { WallpaperPanel } from './modules/wallpaper/WallpaperPanel';
@@ -46,11 +30,7 @@ import { ContextMenu, type MenuItem } from './modules/contextmenu/ContextMenu';
 import { RenameService } from './modules/Rename/Rename';
 import { PluginHost } from './modules/plugin/PluginHost';
 import { VsixExtensionStore } from './modules/plugin/VsixExtensionStore';
-import {
-  isWebExtensionPath,
-  pickWebExtensionFile,
-  readWebExtensionPackage,
-} from './modules/plugin/webExtensionStorage';
+import { pickWebExtensionFile } from './modules/plugin/webExtensionStorage';
 import { mountExtHostWebview } from './modules/plugin/ExtHostWebviewBridge';
 import { ExtensionMarketplaceView } from './modules/plugin/ExtensionMarketplaceView';
 import { renderFileIconTabHtml, setActiveIconTheme } from './utils/fileIcons';
@@ -66,7 +46,7 @@ import {
   type RunActionConfiguration,
 } from './utils/runActions';
 import { parentDir, pathsEqual } from './utils/pathUtils';
-import { startMemoryMonitor } from './utils/memoryMonitor';
+
 import { GitPanel } from './modules/git/GitPanel';
 import { ChatPanel } from './modules/chat/ChatPanel';
 import { DiffEditor } from './modules/editor/DiffEditor';
@@ -90,428 +70,22 @@ import splashImageRandom5Url from '@icons/loading/my-splash-Random5.webp?url';
 import splashImageRandom6Url from '@icons/loading/my-splash-Random6.webp?url';
 import splashImageRandom7Url from '@icons/loading/my-splash-Random7.webp?url';
 import splashImageRandom8Url from '@icons/loading/my-splash-Random8.webp?url';
-import { captureDirectoryFiles, captureSingleFile, readDir as bReadDir, readFileContentAsync as bReadFile, exists as bExists, stat as bStat, writeFile as bWriteFile, mkdir as bMkdir, unlink as bUnlink, rename as bRename, reset as bReset, createFileBlobUrl as bCreateBlobUrl, getWorkspaceRoot as bGetWorkspaceRoot, BrowserFileEntry } from './browserFs';
-import { downloadSingleFile, downloadFolderAsZip, exportWorkspaceAsZip, importZipArchive } from './utils/webZipExport';
+
+import { downloadSingleFile, exportWorkspaceAsZip, importZipArchive } from './utils/webZipExport';
 import { SessionManager } from './modules/session/SessionManager';
+
+import { installBrowserElectronAPI } from './platform/browserElectronAPI';
+import { NotificationCenter } from './workbench/notifications/NotificationCenter';
+import { SidebarResizers } from './workbench/layout/SidebarResizers';
 
 declare const __NEXCODE_VERSION__: string;
 
 const splashImageUrls = [splashImageRandom1Url, splashImageRandom2Url, splashImageRandom3Url, splashImageRandom4Url, splashImageRandom5Url, splashImageRandom6Url, splashImageRandom7Url, splashImageRandom8Url] as const;
-const WEB_SETTINGS_STORAGE_KEY = 'nexcode.web-settings.v1';
-
 function getRandomSplashImageUrl(): string {
   return splashImageUrls[Math.floor(Math.random() * splashImageUrls.length)];
 }
 
-/**
- * Web build has no BrowserWindow, so the easter egg is simulated as a
- * floating "fake window" overlay (title bar + draggable + close button)
- * hosting the real easterEgg.html in an iframe. Mirrors the size/position
- * logic of src/main/easterEgg/easterEggWindow.ts as closely as a web page
- * reasonably can.
- */
-let webEasterEggWindow: HTMLDivElement | null = null;
-
-function openWebEasterEggWindow(): void {
-  if (webEasterEggWindow) {
-    webEasterEggWindow.style.zIndex = '100000';
-    return;
-  }
-
-  const width = 500;
-  const height = 580;
-  const margin = 20;
-
-  const win = document.createElement('div');
-  webEasterEggWindow = win;
-  win.className = 'web-easter-egg-window';
-  Object.assign(win.style, {
-    position: 'fixed',
-    right: `${margin}px`,
-    bottom: `${margin}px`,
-    width: `${Math.min(width, window.innerWidth - margin * 2)}px`,
-    height: `${Math.min(height, window.innerHeight - margin * 2)}px`,
-    background: '#1e1e1e',
-    border: '1px solid #3c3c3c',
-    borderRadius: '8px',
-    boxShadow: '0 8px 28px rgba(0, 0, 0, 0.5)',
-    display: 'flex',
-    flexDirection: 'column',
-    overflow: 'hidden',
-    zIndex: '100000',
-  } as CSSStyleDeclaration);
-
-  const titlebar = document.createElement('div');
-  Object.assign(titlebar.style, {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: '6px 10px',
-    background: '#2d2d2d',
-    color: '#cccccc',
-    fontSize: '12px',
-    fontFamily: 'system-ui, sans-serif',
-    cursor: 'move',
-    userSelect: 'none',
-  } as CSSStyleDeclaration);
-  const titleLabel = document.createElement('span');
-  titleLabel.textContent = 'NexCode Easter Egg';
-  const closeBtn = document.createElement('button');
-  closeBtn.textContent = '\u2715';
-  closeBtn.setAttribute('aria-label', 'Close');
-  Object.assign(closeBtn.style, {
-    background: 'transparent',
-    border: 'none',
-    color: '#cccccc',
-    cursor: 'pointer',
-    fontSize: '13px',
-    lineHeight: '1',
-    padding: '2px 6px',
-  } as CSSStyleDeclaration);
-  closeBtn.addEventListener('click', closeWebEasterEggWindow);
-  titlebar.append(titleLabel, closeBtn);
-
-  // Drag-to-move, since it's meant to feel like a real window.
-  let dragging = false;
-  let startX = 0;
-  let startY = 0;
-  let startRight = margin;
-  let startBottom = margin;
-  titlebar.addEventListener('mousedown', (event) => {
-    dragging = true;
-    startX = event.clientX;
-    startY = event.clientY;
-    startRight = parseFloat(win.style.right || '0');
-    startBottom = parseFloat(win.style.bottom || '0');
-    event.preventDefault();
-  });
-  window.addEventListener('mousemove', (event) => {
-    if (!dragging) return;
-    win.style.right = `${startRight - (event.clientX - startX)}px`;
-    win.style.bottom = `${startBottom - (event.clientY - startY)}px`;
-  });
-  window.addEventListener('mouseup', () => { dragging = false; });
-
-  const iframe = document.createElement('iframe');
-  iframe.src = 'easterEgg.html';
-  iframe.title = 'NexCode Easter Egg';
-  Object.assign(iframe.style, {
-    flex: '1',
-    border: 'none',
-  } as CSSStyleDeclaration);
-
-  win.append(titlebar, iframe);
-  document.body.appendChild(win);
-}
-
-function closeWebEasterEggWindow(): void {
-  webEasterEggWindow?.remove();
-  webEasterEggWindow = null;
-}
-
-const browserElectronAPI: ElectronAPI = (() => {
-  if ((window as any).electronAPI) return (window as any).electronAPI as ElectronAPI;
-
-  const noop = () => undefined;
-  const noopPromise = async () => undefined;
-  const promiseUndefined = async () => undefined;
-  const noOpUnsubscribe = () => undefined;
-
-  const api = new Proxy(
-    {},
-    {
-      get(_target, prop: string) {
-        switch (prop) {
-          case 'isDesktop':
-            return false;
-          case 'isWeb':
-            return true;
-          case 'onOpenPaths':
-          case 'onShortcut':
-          case 'onTerminalData':
-          case 'onTerminalCwd':
-          case 'onUpdateAvailable':
-          case 'onUpdateProgress':
-          // Streamed-chat subscriptions. Browser mode has no main process to
-          // push deltas, so these return a no-op unsubscribe and the chat
-          // panel falls back to a single buffered reply.
-          case 'onAiChatDelta':
-          case 'onAiChatStatus':
-            return (_callback: any) => noOpUnsubscribe;
-          case 'aiChatCancel':
-            return noop;
-          case 'minimizeWindow':
-          case 'maximizeWindow':
-          case 'closeWindow':
-          case 'showAboutWindow':
-          case 'openAgent':
-            return noop;
-          case 'showEasterEggWindow':
-            return openWebEasterEggWindow;
-          case 'closeEasterEggWindow':
-            return closeWebEasterEggWindow;
-          case 'toggleDevtools':
-            return () => {
-              // In browser mode, just use the browser's built-in DevTools (F12)
-            };
-          case 'getCrashAudio':
-            return async () => null;
-          case 'openExternal':
-          case 'setUpdateChannel':
-          case 'writeTerminal':
-          case 'resizeTerminal':
-          case 'killTerminal':
-          case 'isMaximized':
-            return promiseUndefined;
-          case 'getHomePath':
-          case 'createTerminal':
-            return async () => null;
-          case 'getWorkspacePath':
-            return async () => bGetWorkspaceRoot();
-          case 'saveFile':
-            return async () => null;
-          case 'openFolder':
-            return async () => {
-              const input = document.createElement('input');
-              input.type = 'file';
-              input.webkitdirectory = true;
-              return new Promise<string | null>((resolve) => {
-                input.onchange = () => {
-                  if (input.files && input.files.length > 0) {
-                    const rootPath = captureDirectoryFiles(input.files);
-                    resolve(rootPath);
-                  } else {
-                    resolve(null);
-                  }
-                  input.remove();
-                };
-                input.oncancel = () => { resolve(null); input.remove(); };
-                input.click();
-              });
-            };
-          case 'openFile':
-            return async () => {
-              const input = document.createElement('input');
-              input.type = 'file';
-              return new Promise<string | null>((resolve) => {
-                input.onchange = async () => {
-                  if (input.files && input.files.length > 0) {
-                    const file = input.files[0];
-                    if (file.name.toLowerCase().endsWith('.zip')) {
-                      const root = file.name.replace(/\.zip$/i, '');
-                      await importZipArchive(file, root);
-                      resolve(root);
-                      input.remove();
-                      return;
-                    }
-                    resolve(captureSingleFile(file));
-                  } else {
-                    resolve(null);
-                  }
-                  input.remove();
-                };
-                input.oncancel = () => { resolve(null); input.remove(); };
-                input.click();
-              });
-            };
-          case 'openPdf':
-            return async () => false;
-          case 'readDir':
-            return async (dirPath: string, options?: { showHidden?: boolean }) => {
-              const entries = bReadDir(dirPath, options);
-              return entries.map(e => ({
-                name: e.name,
-                path: e.path,
-                isDirectory: e.isDirectory,
-                size: e.size,
-                mtimeMs: e.mtimeMs,
-              }));
-            };
-          case 'exists':
-            return async (path: string) => bExists(path);
-          case 'stat':
-            return async (path: string) => {
-              const entry = bStat(path);
-              if (!entry) return null;
-              return {
-                isDirectory: entry.isDirectory,
-                size: entry.size,
-                mtimeMs: entry.mtimeMs,
-              };
-            };
-          case 'writeFile':
-            return async (path: string, content: string) => {
-              bWriteFile(path, content);
-            };
-          case 'unlink':
-            return async (path: string) => {
-              bUnlink(path);
-            };
-          case 'mkdir':
-            return async (path: string) => {
-              bMkdir(path);
-            };
-          case 'rename':
-            return async (oldPath: string, newPath: string) => {
-              bRename(oldPath, newPath);
-            };
-          case 'setWorkspacePath':
-            return async (_path: string) => undefined;
-          case 'getSettings':
-            return async () => {
-              try {
-                const saved = localStorage.getItem(WEB_SETTINGS_STORAGE_KEY);
-                return { ...DEFAULT_SETTINGS, ...(saved ? JSON.parse(saved) : {}) };
-              } catch {
-                return { ...DEFAULT_SETTINGS };
-              }
-            };
-          case 'setSettings':
-            return async (settings: Partial<AppSettings>) => {
-              let current: AppSettings = { ...DEFAULT_SETTINGS };
-              try {
-                const saved = localStorage.getItem(WEB_SETTINGS_STORAGE_KEY);
-                if (saved) current = { ...current, ...JSON.parse(saved) };
-              } catch {
-                // Keep the editor usable when storage is blocked by the browser.
-              }
-              const updated = { ...current, ...settings };
-              try {
-                localStorage.setItem(WEB_SETTINGS_STORAGE_KEY, JSON.stringify(updated));
-              } catch (error) {
-                console.warn('[Web] Could not persist settings:', error);
-              }
-              return updated;
-            };
-          case 'getAboutInfo':
-            return async () => ({
-              productName: 'NexCode IDE',
-              version: __NEXCODE_VERSION__,
-              description: 'A world-class code editor at its core, built for speed and modern workflows.',
-              author: 'Hyggshi OS project center',
-              electron: 'Not applicable (Web)',
-              iconUrl: null,
-            } as any);
-          case 'getLatestReleaseNotes':
-            return async () => ({
-              title: 'Web Preview',
-              body: 'Running renderer-web preview',
-              url: '',
-            } as any);
-          case 'getRecentFiles':
-            return async () => [];
-          case 'pushRecentFile':
-          case 'removeRecentFile':
-          case 'clearRecentFiles':
-            return async () => [];
-          case 'searchMarketplaceExtensions':
-            return async (query: string, limit = 20) => {
-              const normalizedLimit = Math.max(1, Math.min(50, Math.floor(limit) || 20));
-              const url = new URL('https://open-vsx.org/api/-/search');
-              url.searchParams.set('query', query ?? '');
-              url.searchParams.set('size', String(normalizedLimit));
-              url.searchParams.set('sortBy', 'downloadCount');
-              url.searchParams.set('sortOrder', 'desc');
-              try {
-                const res = await fetch(url.toString());
-                if (!res.ok) return [];
-                const data = (await res.json()) as {
-                  extensions?: Array<{
-                    namespace?: string;
-                    name?: string;
-                    version?: string;
-                    displayName?: string;
-                    description?: string;
-                    files?: { download?: string; icon?: string };
-                    downloadCount?: number;
-                    averageRating?: number;
-                    reviewCount?: number;
-                  }>;
-                };
-                return (data.extensions ?? [])
-                  .filter((ext) => Boolean(ext.files?.download))
-                  .map((ext) => {
-                    const publisher = ext.namespace ?? '';
-                    const name = ext.name ?? '';
-                    return {
-                      identifier: `${publisher}.${name}`,
-                      publisher,
-                      name,
-                      displayName: ext.displayName || name,
-                      description: ext.description || '',
-                      version: ext.version || '0.0.0',
-                      downloadUrl: ext.files!.download!,
-                      iconUrl: ext.files?.icon ?? null,
-                      installs: typeof ext.downloadCount === 'number' ? ext.downloadCount : null,
-                      rating: typeof ext.averageRating === 'number' ? ext.averageRating : null,
-                      ratingCount: typeof ext.reviewCount === 'number' ? ext.reviewCount : null,
-                    };
-                  });
-              } catch {
-                return [];
-              }
-            };
-          case 'readFileBinary':
-            return async (filePath: string) => {
-              if (isWebExtensionPath(filePath)) {
-                return (await readWebExtensionPackage(filePath)) ?? new Uint8Array(0);
-              }
-              return undefined;
-            };
-          case 'gitExec':
-          case 'aiChat':
-          case 'aiValidate':
-            return promiseUndefined;
-          case 'gitStatus':
-            return async () => ({ branch: null, isRepo: false });
-          case 'readFile':
-            return async (path: string) => {
-              try {
-                return await bReadFile(path);
-              } catch {
-                return '';
-              }
-            };
-          case 'readFileForEditor':
-            return async (path: string) => {
-              const entry = bStat(path);
-              if (!entry) {
-                return { isBinary: false, content: '' };
-              }
-              // Detect binary/media by extension
-              const ext = path.split('.').pop()?.toLowerCase() ?? '';
-              const imageExts = ['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico', 'avif'];
-              const videoExts = ['mp4', 'webm', 'mkv', 'avi', 'mov', 'wmv', 'flv'];
-              const audioExts = ['mp3', 'wav', 'ogg', 'flac', 'aac', 'wma', 'm4a'];
-              const pdfExt = ['pdf'];
-
-              if (imageExts.includes(ext) || videoExts.includes(ext) || audioExts.includes(ext) || pdfExt.includes(ext)) {
-                const kind: MediaKind = imageExts.includes(ext) ? 'image' : videoExts.includes(ext) ? 'video' : audioExts.includes(ext) ? 'audio' : 'pdf';
-                const mediaUrl = bCreateBlobUrl(path) ?? '';
-                return { isBinary: true, content: '', size: entry.size, mediaKind: kind, mediaUrl, dataBase64: '' };
-              }
-
-              try {
-                const content = await bReadFile(path);
-                return { isBinary: false, content, size: entry.size, mediaKind: null };
-              } catch {
-                return { isBinary: true, content: '', size: entry.size, mediaKind: null, mediaUrl: '', dataBase64: '' };
-              }
-            };
-          default:
-            return promiseUndefined;
-        }
-      },
-    },
-  ) as ElectronAPI;
-
-  (window as any).electronAPI = api;
-  return api;
-})();
-
-if (!(window as any).electronAPI) {
-  (window as any).electronAPI = browserElectronAPI;
-}
+installBrowserElectronAPI();
 
 interface WatchedFileSnapshot {
   size: number;
@@ -541,6 +115,8 @@ class NexusApp {
   /** Original file content at last save — used to restore when user clicks "Don't Save" */
   private originalContent = new Map<string, string>();
   private sessionManager = new SessionManager();
+  private notificationCenter = new NotificationCenter();
+  private sidebarResizers = new SidebarResizers(() => this.editor.layout());
   private hasCommandLineOpenPaths = false;
   private openCommandPalette: () => void = () => {};
   private dismissedUntitledHints = new Set<string>();
@@ -606,123 +182,6 @@ class NexusApp {
       maximizeBtn.innerHTML = NexusApp.MAXIMIZE_SVG;
       maximizeBtn.setAttribute('title', 'Maximize');
     }
-  }
-
-  private getSidebarWidth(): number {
-    const shell = document.querySelector('.app-shell') as HTMLElement | null;
-    if (!shell) return 280;
-    const raw = getComputedStyle(shell).getPropertyValue('--sidebar-width').trim();
-    const parsed = Number.parseFloat(raw);
-    return Number.isFinite(parsed) ? parsed : 280;
-  }
-
-  private setSidebarWidth(width: number): void {
-    const shell = document.querySelector('.app-shell') as HTMLElement | null;
-    if (!shell) return;
-    const clamped = Math.max(200, Math.min(width, 520));
-    shell.style.setProperty('--sidebar-width', `${clamped}px`);
-    requestAnimationFrame(() => this.editor.layout());
-  }
-
-  private syncSidebarResizer(): void {
-    const shell = document.querySelector('.app-shell');
-    const resizer = document.getElementById('sidebar-resizer');
-    const collapsed = shell?.classList.contains('sidebar-collapsed') ?? false;
-    resizer?.classList.toggle('hidden', collapsed);
-  }
-
-  private bindSidebarResizer(): void {
-    const resizer = document.getElementById('sidebar-resizer');
-    const shell = document.querySelector('.app-shell') as HTMLElement | null;
-    if (!resizer || !shell) return;
-
-    let dragging = false;
-    let lastX = 0;
-
-    const stopDragging = (): void => {
-      if (!dragging) return;
-      dragging = false;
-      resizer.classList.remove('dragging');
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-
-    resizer.addEventListener('mousedown', (e: MouseEvent) => {
-      if (shell.classList.contains('sidebar-collapsed')) return;
-      dragging = true;
-      lastX = e.clientX;
-      resizer.classList.add('dragging');
-      document.body.style.cursor = 'col-resize';
-      document.body.style.userSelect = 'none';
-      e.preventDefault();
-    });
-
-    document.addEventListener('mousemove', (e: MouseEvent) => {
-      if (!dragging) return;
-      const nextWidth = this.getSidebarWidth() + (e.clientX - lastX);
-      lastX = e.clientX;
-      this.setSidebarWidth(nextWidth);
-    });
-
-    document.addEventListener('mouseup', stopDragging);
-    window.addEventListener('blur', stopDragging);
-  }
-
-  private getSecondarySidebarWidth(): number {
-    const shell = document.querySelector('.app-shell') as HTMLElement | null;
-    if (!shell) return 340;
-    const raw = getComputedStyle(shell).getPropertyValue('--sidebar-secondary-width').trim();
-    const parsed = parseFloat(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 340;
-  }
-
-  private setSecondarySidebarWidth(width: number): void {
-    const shell = document.querySelector('.app-shell') as HTMLElement | null;
-    if (!shell) return;
-    const maxWidth = Math.max(400, Math.floor(window.innerWidth * 0.7));
-    const clamped = Math.max(260, Math.min(maxWidth, Math.round(width)));
-    shell.style.setProperty('--sidebar-secondary-width', `${clamped}px`);
-    requestAnimationFrame(() => this.editor.layout());
-  }
-
-  private bindSecondarySidebarResizer(): void {
-    const resizer = document.getElementById('sidebar-secondary-resizer');
-    const shell = document.querySelector('.app-shell') as HTMLElement | null;
-    if (!resizer || !shell) return;
-
-    let dragging = false;
-    let lastX = 0;
-
-    const stopDragging = (): void => {
-      if (!dragging) return;
-      dragging = false;
-      resizer.classList.remove('dragging');
-      shell.classList.remove('is-resizing-secondary');
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-
-    resizer.addEventListener('mousedown', (e: MouseEvent) => {
-      if (!shell.classList.contains('sidebar-secondary-open')) return;
-      dragging = true;
-      lastX = e.clientX;
-      resizer.classList.add('dragging');
-      shell.classList.add('is-resizing-secondary');
-      document.body.style.cursor = 'col-resize';
-      document.body.style.userSelect = 'none';
-      e.preventDefault();
-    });
-
-    document.addEventListener('mousemove', (e: MouseEvent) => {
-      if (!dragging) return;
-      // Moving mouse left increases the right sidebar width.
-      const nextWidth = this.getSecondarySidebarWidth() + (lastX - e.clientX);
-      lastX = e.clientX;
-      this.setSecondarySidebarWidth(nextWidth);
-    });
-
-    document.addEventListener('mouseup', stopDragging);
-    window.addEventListener('blur', stopDragging);
   }
 
   private isLegacySplash2025Enabled(): boolean {
@@ -888,7 +347,7 @@ class NexusApp {
           document.getElementById('status-file')!.textContent = `${prefix}: ${message}`;
           const level: 'info' | 'warn' | 'error' =
             severity === 'error' ? 'error' : severity === 'warning' ? 'warn' : 'info';
-          this.pushNotification(message, level);
+          this.notificationCenter.push(message, level);
         },
         setStatus: (message) => {
           document.getElementById('status-file')!.textContent = message;
@@ -1051,15 +510,14 @@ class NexusApp {
       });
 
       // Binding Manage (gear) button at bottom of Activity Bar
-      this.bindManageAndNotifications();
+      this.bindManageMenu();
+      this.notificationCenter.bind();
       splash.setStatus('Binding UI components…');
       this.startFileChangeWatcher();
       this.bindCrashMoments();
       this.bindUI();
       this.bindTitlebarMenus();
-      this.bindSidebarResizer();
-      this.bindSecondarySidebarResizer();
-      this.syncSidebarResizer();
+      this.sidebarResizers.bind();
       this.bindContextMenus();
       this.bindCommandPalette();
       this.bindTerminalPanelTabs();
@@ -1104,70 +562,7 @@ class NexusApp {
     }, 1500);
   }
 
-  private notifications: Array<{ id: number; level: 'info' | 'warn' | 'error'; message: string; time: string }> = [];
-  private notificationSeq = 1;
-
-  private pushNotification(message: string, level: 'info' | 'warn' | 'error' = 'info'): void {
-    const clean = message.trim();
-    if (!clean) return;
-    const now = new Date();
-    const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    this.notifications.unshift({ id: this.notificationSeq++, level, message: clean, time });
-    if (this.notifications.length > 50) this.notifications.length = 50;
-    this.renderNotifications();
-  }
-
-  private renderNotifications(): void {
-    const badge = document.getElementById('status-notifications-badge');
-    const btn = document.getElementById('status-notifications');
-    const title = document.getElementById('notifications-title');
-    const list = document.getElementById('notifications-list');
-    const count = this.notifications.length;
-
-    if (badge) {
-      if (count > 0) {
-        badge.textContent = count > 99 ? '99+' : String(count);
-        badge.classList.remove('hidden');
-      } else {
-        badge.textContent = '';
-        badge.classList.add('hidden');
-      }
-    }
-    if (btn) {
-      btn.title = count > 0 ? `${count} ${count === 1 ? 'Notification' : 'Notifications'}` : 'No Notifications';
-    }
-    if (title) {
-      title.textContent = count > 0 ? `NOTIFICATIONS (${count})` : 'NO NEW NOTIFICATIONS';
-    }
-    if (!list) return;
-
-    if (count === 0) {
-      list.innerHTML = `<div class="notifications-empty">No new notifications.</div>`;
-      return;
-    }
-
-    list.innerHTML = '';
-    for (const item of this.notifications) {
-      const row = document.createElement('div');
-      row.className = `notification-item ${item.level}`;
-      const dot = document.createElement('span');
-      dot.className = 'notification-dot';
-      const body = document.createElement('div');
-      body.className = 'notification-body';
-      const text = document.createElement('div');
-      text.textContent = item.message;
-      const meta = document.createElement('div');
-      meta.className = 'notification-time';
-      meta.textContent = item.time;
-      body.appendChild(text);
-      body.appendChild(meta);
-      row.appendChild(dot);
-      row.appendChild(body);
-      list.appendChild(row);
-    }
-  }
-
-  private bindManageAndNotifications(): void {
+  private bindManageMenu(): void {
     const manageBtn = document.getElementById('btn-activity-manage');
     manageBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1183,47 +578,20 @@ class NexusApp {
         {
           label: 'Check for Updates…',
           action: () => {
-            this.pushNotification('Checking for updates…', 'info');
+            this.notificationCenter.push('Checking for updates…', 'info');
             void window.electronAPI.checkForUpdates().then((res) => {
               if (res?.available) {
-                this.pushNotification(`Update available: v${res.info?.latestVersion ?? ''}`, 'info');
+                this.notificationCenter.push(`Update available: v${res.info?.latestVersion ?? ''}`, 'info');
               } else if (res?.error) {
-                this.pushNotification(`Update check failed: ${res.error}`, 'error');
+                this.notificationCenter.push(`Update check failed: ${res.error}`, 'error');
               } else {
-                this.pushNotification('NexCode IDE is up to date.', 'info');
+                this.notificationCenter.push('NexCode IDE is up to date.', 'info');
               }
             });
           },
         },
       ];
       this.contextMenu.show(rect.right + 4, Math.max(8, rect.bottom - 220), items);
-    });
-
-    const bellBtn = document.getElementById('status-notifications');
-    const panel = document.getElementById('notifications-panel');
-    const clearBtn = document.getElementById('notifications-clear');
-    const closeBtn = document.getElementById('notifications-close');
-
-    this.renderNotifications();
-
-    bellBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      panel?.classList.toggle('hidden');
-    });
-    clearBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.notifications = [];
-      this.renderNotifications();
-    });
-    closeBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      panel?.classList.add('hidden');
-    });
-    document.addEventListener('mousedown', (e) => {
-      if (!panel || panel.classList.contains('hidden')) return;
-      const target = e.target as Node;
-      if (panel.contains(target) || bellBtn?.contains(target)) return;
-      panel.classList.add('hidden');
     });
   }
 
@@ -1267,7 +635,7 @@ class NexusApp {
       const shell = document.querySelector('.app-shell');
       const collapsed = shell?.classList.toggle('sidebar-collapsed') ?? false;
       (event.currentTarget as HTMLElement).setAttribute('aria-pressed', String(!collapsed));
-      this.syncSidebarResizer();
+      this.sidebarResizers.sync();
       // No layout() needed — editor-area width is fixed (grid col 2);
       // sidebar slides as an overlay via CSS transform, Monaco never resizes.
     });
@@ -1675,7 +1043,7 @@ class NexusApp {
     shell?.classList.remove('sidebar-collapsed');
     shell?.classList.toggle('settings-expanded', panel === 'settings');
     this.syncActivityPanel(panel);
-    this.syncSidebarResizer();
+    this.sidebarResizers.sync();
 
     const title = document.getElementById('sidebar-title')!;
     const isExtPanel = panel.startsWith('ext:');
@@ -2500,7 +1868,7 @@ class NexusApp {
       { label: 'Chat AI', action: () => void this.showSidebarPanel('chat') },
       { label: 'Run and Debug', action: () => void this.showSidebarPanel('debug') },
       { label: 'Settings', shortcut: 'Ctrl+,', action: () => void this.showSidebarPanel('settings') },
-      { label: 'Toggle Sidebar', action: () => { document.querySelector('.app-shell')?.classList.toggle('sidebar-collapsed'); this.syncSidebarResizer(); } },
+      { label: 'Toggle Sidebar', action: () => { document.querySelector('.app-shell')?.classList.toggle('sidebar-collapsed'); this.sidebarResizers.sync(); } },
       { label: 'Toggle Markdown Preview', action: () => { const p = this.tabs.getActivePath(); if (p) { const c = this.editor.getContent(p) ?? ''; const f = p.split(/[\/\\]/).pop() ?? ''; this.mdPreview.toggle(c, f, p); } } },
       { label: 'Change Language Mode', shortcut: 'Ctrl+K M', action: () => this.openLanguagePicker() },
       { label: 'Preferences: Color Theme', action: () => this.openColorThemePicker() },
@@ -3473,7 +2841,7 @@ class NexusApp {
       try {
         const installed = await this.vsixStore.installWebExtension(file.name, file.bytes);
         this.refreshExtensionLists();
-        this.pushNotification(`Installed extension "${installed.manifest.name}"`, 'info');
+        this.notificationCenter.push(`Installed extension "${installed.manifest.name}"`, 'info');
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         window.alert(`Failed to install extension:\n\n${message}`);

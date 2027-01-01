@@ -1,18 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs');
-const path = require('path');
-const { stripTypeScriptTypes } = require('node:module');
-
-const skip = !stripTypeScriptTypes && 'needs Node 22.13+';
+const { loadTsModule } = require('./helpers/loadTs.cjs');
 
 function load() {
-  const file = path.join(__dirname, '../src/renderer/services/DocumentStore.ts');
-  const js = stripTypeScriptTypes(fs.readFileSync(file, 'utf8')).replace(/^export /gm, '');
-  return new Function(`${js}\nreturn DocumentStore;`)();
+  return loadTsModule('src/renderer/services/DocumentStore.ts').DocumentStore;
 }
 
-test('rename moves tab state and forget drops it', { skip }, () => {
+test('rename moves tab state and forget drops it', () => {
   const docs = new (load())();
   docs.dirtyFiles.add('/a/x');
   docs.binaryMeta.set('/a/x', {});

@@ -2,12 +2,12 @@
  * NexCode IDE — renderer entry point orchestrating all UI modules.
  */
 import './monaco-setup';
-import type { AiAgentAction, AppSettings, AppTheme, FileStatResult, MarketplaceExtensionDetails, MarketplaceExtensionResult, OpenPathsPayload, ReadFileForEditorResult } from '../shared/types';
+import type { AiAgentAction, AppSettings, AppTheme, FileStatResult, MarketplaceExtensionResult, OpenPathsPayload, ReadFileForEditorResult } from '../shared/types';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import { EditorManager } from './modules/editor/EditorManager';
 import { EditorIdleEasterEgg } from './modules/editor/EditorIdleEasterEgg';
 import { BinaryFileView } from './modules/editor/BinaryFileView';
-import { MarkdownPreview, renderMarkdown } from './modules/editor/MarkdownPreview';
+import { MarkdownPreview } from './modules/editor/MarkdownPreview';
 import { NotebookViewer } from './modules/editor/NotebookViewer';
 import { registerPackageJsonScriptCodeLens } from './modules/editor/packageJsonScripts';
 import { EditorBanner } from './modules/editor/EditorBanner';
@@ -74,11 +74,17 @@ import { SessionManager } from './modules/session/SessionManager';
 
 import { installBrowserElectronAPI } from './platform/browserElectronAPI';
 import { DocumentStore } from './services/DocumentStore';
+import { FileChangeWatcher } from './services/FileChangeWatcher';
+import { RecentFilesService } from './services/RecentFilesService';
 import { EditorViewSwitcher } from './workbench/editor/EditorViewSwitcher';
 import { CommandPalette, type Command } from './workbench/quickaccess/CommandPalette';
+import { openColorThemePicker as openColorThemeQuickPicker } from './workbench/quickaccess/ColorThemePicker';
 import { LanguagePicker } from './workbench/quickaccess/LanguagePicker';
 import { EditorPicker } from './workbench/quickaccess/EditorPicker';
 import { QuickAccess } from './workbench/quickaccess/QuickAccess';
+import { ExtensionDetailsView } from './workbench/extensions/ExtensionDetailsView';
+import { openReportIssue, showAboutModal, showCommandApprovalDialog, showLicenseModal } from './workbench/dialogs/AppDialogs';
+import { refreshProblemsPanel as renderProblemsPanel } from './workbench/panels/ProblemsPanel';
 import { escapeHtml } from './utils/escapeHtml';
 import { isUntitledFilePath, isVirtualUntitledPath } from './utils/documentPaths';
 import { NotificationCenter } from './workbench/notifications/NotificationCenter';
@@ -102,14 +108,14 @@ class NexusApp {
       void this.applySettings({ theme: themeId as AppTheme });
     }
   });
-  private fileWatchTimer: number | null = null;
-  private gitRefreshTimer: number | null = null;
   private gitRefreshDebounce: number | null = null;
-  private checkingFileChanges = false;
   /** Temporarily prevents auto-save while the unsaved changes dialog is showing */
   private autoSaveSuspended = false;
   private sessionManager = new SessionManager();
   private docs = new DocumentStore();
+  private fileWatcher!: FileChangeWatcher;
+  private recentFiles!: RecentFilesService;
+  private extensionDetailsView!: ExtensionDetailsView;
   private notificationCenter = new NotificationCenter();
   private sidebarResizers = new SidebarResizers(() => this.editor.layout());
   private hasCommandLineOpenPaths = false;
@@ -119,16 +125,6 @@ class NexusApp {
   private languagePicker!: LanguagePicker;
   private editorPicker!: EditorPicker;
   private quickAccess!: QuickAccess;
-  private extensionDetails = new Map<
-    string,
-    {
-      extension: MarketplaceExtensionResult;
-      installed: boolean;
-      activeTab?: 'details' | 'features' | 'changelog';
-      docs?: MarketplaceExtensionDetails;
-      loadingDocs?: boolean;
-    }
-  >();
 
   private editor!: EditorManager;
   private binaryView!: BinaryFileView;
@@ -218,9 +214,14 @@ class NexusApp {
       void window.electronAPI.setUpdateChannel(this.settings.updateChannel ?? 'stable');
 
       splash.setStatus('Loading recent files…');
+      this.recentFiles = new RecentFilesService({
+        getRecentFiles: () => window.electronAPI.getRecentFiles(),
+        pushRecentFile: (filePath) => window.electronAPI.pushRecentFile(filePath),
+        clearRecentFiles: async () => { await window.electronAPI.clearRecentFiles(); },
+        shouldSkip: (filePath) => this.releaseNotes?.isReleaseNotesPath(filePath) || filePath === WELCOME_TAB_PATH,
+      });
       // Pre-warm the recent-files cache so the File menu opens instantly.
-      this.recentFilesCache = await this.refreshRecentFiles();
-      this.recentFilesCacheAt = Date.now();
+      await this.recentFiles.refresh();
 
       splash.setStatus('Registering code snippets…');
       EditorManager.registerSnippets();
@@ -490,6 +491,57 @@ class NexusApp {
         trackFileOnDisk: (path) => this.updateFileSnapshot(path),
       });
 
+      this.extensionDetailsView = new ExtensionDetailsView({
+        vsixStore: this.vsixStore,
+        getActivePath: () => this.tabs.getActivePath(),
+        hideOtherViews: () => {
+          this.welcome.hide();
+          this.editor.hide();
+          this.untitledHint.hide();
+          this.binaryView.hide();
+          this.editorBanner.hide();
+          this.mdPreview.hide();
+          this.notebookViewer.hide();
+          this.releaseNotes.hide();
+          this.browserView.hide();
+        },
+        setIconTheme: (themeId) => { void this.applySettings({ iconTheme: themeId }); },
+        openColorThemePicker: (extensionId) => this.openColorThemePicker({ filterExtensionId: extensionId }),
+        installMarketplaceExtension: (ext) => this.installMarketplaceExtension(ext),
+        setStatusBarExtension: (displayName) => {
+          this.statusBar.setFile(`Extension: ${displayName}`);
+          this.statusBar.setInternalPage('Extension');
+        },
+        updateRunButtonForActiveTab: () => this.views.updateRunButtonForActiveTab(),
+      });
+
+      this.fileWatcher = new FileChangeWatcher({
+        docs: this.docs,
+        getOpenPaths: () => this.tabs.getTabs().map((t) => t.path),
+        getActivePath: () => this.tabs.getActivePath(),
+        isIgnoredPath: (path) => this.releaseNotes.isReleaseNotesPath(path),
+        isPaused: () => this.diffEditorActive,
+        stat: (path) => window.electronAPI.stat(path),
+        readFile: (path) => window.electronAPI.readFile(path),
+        readFileForEditor: (path) => window.electronAPI.readFileForEditor(path),
+        updateEditorContent: (path, content) => this.editor.updateFileContent(path, content),
+        setTabDirty: (path, dirty) => this.tabs.setDirty(path, dirty),
+        showBinaryTab: (path) => this.views.showBinaryTab(path),
+        showTextTab: () => {
+          this.editor.show();
+          this.binaryView.hide();
+          void this.refreshOutline();
+        },
+        onStatusMessage: (msg) => {
+          const el = document.getElementById('status-file');
+          if (el) el.textContent = msg;
+        },
+        onFileUpdatedFromDisk: (path) => this.explorer.getTimeline().push(path, 'Updated'),
+        onGitPoll: () => {
+          void this.gitPanel.refresh().then((s) => this.statusBar.setBranch(s?.branch ?? null, s?.isRepo));
+        },
+      });
+
       this.languagePicker = new LanguagePicker({ editor: this.editor, statusBar: this.statusBar });
       this.editorPicker = new EditorPicker({
         editor: this.editor,
@@ -547,7 +599,7 @@ class NexusApp {
           this.closeSettingsTab();
         }
         if (path.startsWith('__nexcode_extension__/')) {
-          this.extensionDetails.delete(path);
+          this.extensionDetailsView.delete(path);
         }
         this.onTabClose(path);
       });
@@ -737,7 +789,7 @@ class NexusApp {
     });
 
     window.addEventListener('beforeunload', () => {
-      if (this.fileWatchTimer !== null) window.clearInterval(this.fileWatchTimer);
+      this.fileWatcher?.stop();
       this.idleEasterEgg.dispose();
       this.updates.dispose();
       this.terminal.dispose();
@@ -1733,79 +1785,11 @@ class NexusApp {
 
   /** Populate the PROBLEMS panel and status bar counts from Monaco's live model markers. */
   private refreshProblemsPanel(): void {
-    const container = document.getElementById('problems-container');
-    const allMarkers = this.editor.getAllMarkers();
-
-    let errorCount = 0;
-    let warningCount = 0;
-    for (const m of allMarkers) {
-      if (m.severity === 8) errorCount += 1;
-      else if (m.severity === 4) warningCount += 1;
-    }
-
-    const total = allMarkers.length;
-    const tabBtn = document.getElementById('tab-problems');
-    if (tabBtn) {
-      tabBtn.textContent = total > 0 ? `PROBLEMS (${total})` : 'PROBLEMS';
-    }
-
-    const statusProblemsBtn = document.getElementById('status-problems');
-    const errSpan = document.getElementById('status-problems-errors');
-    const warnSpan = document.getElementById('status-problems-warnings');
-    if (errSpan) errSpan.textContent = `⊗ ${errorCount}`;
-    if (warnSpan) warnSpan.textContent = `△ ${warningCount}`;
-    if (statusProblemsBtn) {
-      statusProblemsBtn.classList.toggle('has-errors', errorCount > 0);
-      statusProblemsBtn.classList.toggle('has-warnings', warningCount > 0);
-      statusProblemsBtn.title =
-        total > 0 ? `${errorCount} Errors, ${warningCount} Warnings` : 'No Problems';
-    }
-
-    if (!container) return;
-    if (total === 0) {
-      container.innerHTML = '<div class="problems-empty">No problems detected in the workspace.</div>';
-      return;
-    }
-
-    // Group by resource
-    const byFile = new Map<string, typeof allMarkers>();
-    for (const m of allMarkers) {
-      const filePath = m.resource.scheme === 'file' ? m.resource.fsPath || m.resource.path : m.resource.toString();
-      if (!byFile.has(filePath)) byFile.set(filePath, []);
-      byFile.get(filePath)!.push(m);
-    }
-
-    let html = '';
-    byFile.forEach((markers, filePath) => {
-      const filename = filePath.split(/[\\/]/).pop() ?? filePath;
-      html += `<div class="problems-file-label" title="${escapeHtml(filePath)}"><span>${escapeHtml(filename)}</span><span class="problems-file-count">${markers.length}</span></div>`;
-      for (const m of markers) {
-        const severity = m.severity === 8 ? 'error' : m.severity === 4 ? 'warning' : 'info';
-        const icon = severity === 'error' ? '✖' : severity === 'warning' ? '⚠' : 'ℹ';
-        const source = m.source ? `<span class="problem-source">${escapeHtml(m.source)}</span>` : '';
-        html += `<div class="problem-row" data-path="${escapeHtml(filePath)}" data-line="${m.startLineNumber}" data-col="${m.startColumn}">
-          <span class="problem-icon ${severity}">${icon}</span>
-          <span class="problem-message" title="${escapeHtml(m.message)}">${escapeHtml(m.message)}</span>
-          ${source}
-          <span class="problem-location">[${m.startLineNumber}, ${m.startColumn}]</span>
-        </div>`;
-      }
-    });
-
-    container.innerHTML = html;
-
-    // Click to open file (if different) and jump to exact line & column
-    container.querySelectorAll<HTMLElement>('.problem-row').forEach((row) => {
-      row.addEventListener('click', () => {
-        const filePath = row.dataset.path ?? '';
-        const line = Number(row.dataset.line ?? 1);
-        const col = Number(row.dataset.col ?? 1);
-        if (filePath && filePath !== this.tabs.getActivePath() && !filePath.startsWith('untitled:')) {
-          void this.openFile(filePath).then(() => this.editor.revealLine(line, col));
-        } else {
-          this.editor.revealLine(line, col);
-        }
-      });
+    renderProblemsPanel({
+      getAllMarkers: () => this.editor.getAllMarkers(),
+      getActivePath: () => this.tabs.getActivePath(),
+      openFile: (filePath) => this.openFile(filePath),
+      revealLine: (line, col) => this.editor.revealLine(line, col),
     });
   }
 
@@ -1814,63 +1798,13 @@ class NexusApp {
    * to run a shell command. Resolves to true (allow) or false (deny).
    * Skipped when commandApproval setting is 'auto'.
    */
-  private confirmRunCommand(command: string): Promise<boolean> {
-    if (this.settings.commandApproval === 'auto') return Promise.resolve(true);
-
-    return new Promise<boolean>((resolve) => {
-      const existing = document.getElementById('cmd-approval-dialog');
-      if (existing) existing.remove();
-
-      const overlay = document.createElement('div');
-      overlay.id = 'cmd-approval-dialog';
-      overlay.className = 'cmd-approval-overlay';
-      overlay.innerHTML = `
-        <div class="cmd-approval-dialog">
-          <div class="cmd-approval-header">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M1.5 2.5h13v1H9.207l3.147 3.146-.708.708L8.5 4.207V13.5h-1V4.207L4.354 7.354l-.708-.708L6.793 3.5H1.5v-1z" fill="currentColor"/>
-              <path d="M2 2h1v9.5a.5.5 0 0 0 .5.5H13a.5.5 0 0 0 .5-.5V2H14v9.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5V2z" fill="currentColor"/>
-            </svg>
-            <span>Allow command?</span>
-          </div>
-          <div class="cmd-approval-body">
-            <p class="cmd-approval-desc">The AI agent wants to run this command:</p>
-            <pre class="cmd-approval-code">${escapeHtml(command)}</pre>
-          </div>
-          <div class="cmd-approval-actions">
-            <label class="cmd-approval-auto-label">
-              <input type="checkbox" id="cmd-approval-remember" />
-              <span>Always allow (this session)</span>
-            </label>
-            <div class="cmd-approval-btns">
-              <button class="btn btn-cancel" data-action="deny">Deny</button>
-              <button class="btn btn-save" data-action="allow">Allow</button>
-            </div>
-          </div>
-        </div>
-      `;
-
-      const cleanup = () => overlay.remove();
-
-      overlay.querySelector('[data-action="allow"]')?.addEventListener('click', () => {
-        const remember = (overlay.querySelector('#cmd-approval-remember') as HTMLInputElement)?.checked;
-        if (remember) this.settings = { ...this.settings, commandApproval: 'auto' };
-        cleanup();
-        resolve(true);
-      });
-
-      overlay.querySelector('[data-action="deny"]')?.addEventListener('click', () => {
-        cleanup();
-        resolve(false);
-      });
-
-      overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) { cleanup(); resolve(false); }
-      });
-
-      document.body.appendChild(overlay);
-      (overlay.querySelector('[data-action="allow"]') as HTMLElement)?.focus();
-    });
+  private async confirmRunCommand(command: string): Promise<boolean> {
+    if (this.settings.commandApproval === 'auto') return true;
+    const { allowed, remember } = await showCommandApprovalDialog(command);
+    if (allowed && remember) {
+      this.settings = { ...this.settings, commandApproval: 'auto' };
+    }
+    return allowed;
   }
 
   /**
@@ -2297,9 +2231,9 @@ class NexusApp {
     }
 
     const detailPath = `__nexcode_extension__/${encodeURIComponent(extension.id)}`;
-    const existingDetail = this.extensionDetails.get(detailPath);
+    const existingDetail = this.extensionDetailsView.get(detailPath);
     if (existingDetail) {
-      this.extensionDetails.set(detailPath, { ...existingDetail, installed: false });
+      this.extensionDetailsView.set(detailPath, { ...existingDetail, installed: false });
     }
     this.refreshExtensionLists();
   }
@@ -2321,140 +2255,18 @@ class NexusApp {
   }
 
   private openColorThemePicker(options?: { filterExtensionId?: string }): void {
-    const builtIn: Array<{ id: string; label: string }> = [
-      { id: 'dark', label: 'Dark' },
-      { id: 'light', label: 'Light' },
-      { id: 'cute', label: 'Cute Sakura' },
-      { id: 'midnight', label: 'Midnight Neon' },
-      { id: 'forest', label: 'Forest Mint' },
-      { id: 'rose', label: 'Rose Latte' },
-      { id: 'high-contrast-dark', label: 'High Contrast Dark' },
-    ];
-    const custom = this.vsixStore.getColorThemes().map((t) => ({
-      id: t.id,
-      label: t.label,
-      extensionId: t.extensionId,
-    }));
-
-    const prioritized = options?.filterExtensionId
-      ? [
-          ...custom.filter((t) => t.extensionId === options.filterExtensionId),
-          ...custom.filter((t) => t.extensionId !== options.filterExtensionId),
-        ]
-      : custom;
-    const allThemes: Array<{ id: string; label: string }> = [...prioritized, ...builtIn];
-
-    document.getElementById('color-theme-quick-access')?.remove();
-
-    const previousTheme = this.settings.theme;
-    const overlay = document.createElement('div');
-    overlay.id = 'color-theme-quick-access';
-    overlay.className = 'quick-access-overlay';
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-modal', 'true');
-    overlay.setAttribute('aria-label', 'Select Color Theme');
-    overlay.innerHTML = `
-      <div class="quick-access-box">
-        <div class="quick-access-input-row">
-          <input type="text" class="quick-access-input" placeholder="Select Color Theme" spellcheck="false" autocomplete="off" aria-label="Search color themes" />
-        </div>
-        <div class="quick-access-list" role="listbox"></div>
-      </div>
-    `;
-    document.body.appendChild(overlay);
-
-    const input = overlay.querySelector<HTMLInputElement>('.quick-access-input')!;
-    const list = overlay.querySelector<HTMLElement>('.quick-access-list')!;
-    let filtered = allThemes;
-    let activeIdx = 0;
-    let committed = false;
-
-    const preview = (themeId: string | undefined) => {
-      if (!themeId) return;
-      this.applyActiveColorTheme(themeId);
-    };
-
-    const close = (revert: boolean) => {
-      overlay.remove();
-      if (revert && !committed) {
-        this.applyActiveColorTheme(previousTheme);
-      }
-      this.editor?.focus();
-    };
-
-    const commit = (idx: number) => {
-      const selected = filtered[idx];
-      if (!selected) return;
-      committed = true;
-      close(false);
-      void this.applySettings({ theme: selected.id as AppTheme });
-    };
-
-    const setActive = (idx: number) => {
-      const items = list.querySelectorAll<HTMLElement>('.quick-access-item');
-      items.forEach((el, i) => el.classList.toggle('active', i === idx));
-      activeIdx = idx;
-      items[idx]?.scrollIntoView({ block: 'nearest' });
-      preview(filtered[idx]?.id);
-    };
-
-    const renderList = (items: typeof allThemes) => {
-      filtered = items;
-      activeIdx = items.length > 0 ? 0 : -1;
-      list.innerHTML = items.length === 0
-        ? '<div class="quick-access-empty">No matching color themes</div>'
-        : items
-            .map((theme, i) => {
-              const isCurrent = theme.id === previousTheme;
-              return `
-                <div class="quick-access-item${i === 0 ? ' active' : ''}" data-index="${i}" role="option" aria-selected="${i === 0}">
-                  <span class="quick-access-item-label">${escapeHtml(theme.label)}</span>
-                  ${isCurrent ? '<span class="quick-access-item-meta">current</span>' : ''}
-                </div>`;
-            })
-            .join('');
-
-      list.querySelectorAll<HTMLElement>('.quick-access-item').forEach((el) => {
-        el.addEventListener('mouseenter', () => setActive(Number(el.dataset.index)));
-        el.addEventListener('click', () => commit(Number(el.dataset.index)));
-      });
-    };
-
-    input.addEventListener('input', () => {
-      const q = input.value.trim().toLowerCase();
-      renderList(q ? allThemes.filter((t) => t.label.toLowerCase().includes(q) || t.id.toLowerCase().includes(q)) : allThemes);
+    openColorThemeQuickPicker({
+      currentTheme: this.settings.theme,
+      customThemes: this.vsixStore.getColorThemes().map((t) => ({
+        id: t.id,
+        label: t.label,
+        extensionId: t.extensionId,
+      })),
+      filterExtensionId: options?.filterExtensionId,
+      onPreview: (themeId) => this.applyActiveColorTheme(themeId),
+      onCommit: (themeId) => { void this.applySettings({ theme: themeId as AppTheme }); },
+      onClose: () => this.editor?.focus(),
     });
-
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        close(true);
-        return;
-      }
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        commit(activeIdx);
-        return;
-      }
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setActive(Math.min(activeIdx + 1, filtered.length - 1));
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setActive(Math.max(activeIdx - 1, 0));
-      }
-    });
-
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) close(true);
-    });
-
-    renderList(allThemes);
-    if (filtered.length > 0 && options?.filterExtensionId) {
-      preview(filtered[0].id);
-    }
-    requestAnimationFrame(() => input.focus());
   }
 
   private async installMarketplaceExtension(extension: MarketplaceExtensionResult): Promise<void> {
@@ -2477,278 +2289,13 @@ class NexusApp {
 
   private openExtensionDetails(extension: MarketplaceExtensionResult, installed: boolean): void {
     const path = `__nexcode_extension__/${encodeURIComponent(extension.identifier)}`;
-    this.extensionDetails.set(path, { extension, installed });
+    this.extensionDetailsView.set(path, { extension, installed });
     this.tabs.openTab(path, { preview: true });
     this.showExtensionDetailsTab(path);
   }
 
   private showExtensionDetailsTab(path: string): void {
-    const detail = this.extensionDetails.get(path);
-    const view = document.getElementById('extension-detail-view');
-    if (!detail || !view) return;
-
-    this.welcome.hide();
-    this.editor.hide();
-    this.untitledHint.hide();
-    this.binaryView.hide();
-    this.editorBanner.hide();
-    this.mdPreview.hide();
-    this.notebookViewer.hide();
-    this.releaseNotes.hide();
-    this.browserView.hide();
-    document.getElementById('settings-view')?.classList.add('hidden');
-    document.getElementById('editor-split-root')!.style.display = 'none';
-    view.classList.remove('hidden');
-
-    const { extension, installed } = detail;
-    const activeTab = detail.activeTab ?? 'details';
-    const localExt = this.vsixStore.getExtensions().find((e) => e.manifest.id === extension.identifier);
-    const iconThemes = localExt?.iconThemes ?? [];
-    const colorThemes = localExt?.colorThemes ?? [];
-
-    const icon = extension.iconUrl
-      ? `<img class="extension-detail-icon" src="${escapeHtml(extension.iconUrl)}" alt="">`
-      : '<div class="extension-detail-icon extension-icon-fallback">◇</div>';
-    const publisher = escapeHtml(extension.publisher || 'Unknown publisher');
-    const version = escapeHtml(extension.version || 'Unknown');
-    const downloads = extension.installs == null ? '—' : extension.installs.toLocaleString();
-    const rating = extension.rating == null ? 'No ratings' : `★ ${extension.rating.toFixed(1)} (${extension.ratingCount ?? 0})`;
-    const marketplaceUrl = `https://open-vsx.org/extension/${encodeURIComponent(extension.publisher)}/${encodeURIComponent(extension.name)}`;
-
-    const renderBodyHtml = (): string => {
-      if (activeTab === 'features') {
-        const commands = localExt?.manifest.commands ?? [];
-        const themeItems = iconThemes
-          .map(
-            (t) =>
-              `<li><strong>${escapeHtml(t.label)}</strong> <code>${escapeHtml(t.id)}</code></li>`,
-          )
-          .join('');
-        const cmdItems = commands
-          .map(
-            (c) =>
-              `<li><strong>${escapeHtml(c.title)}</strong> <code>${escapeHtml(c.id)}</code></li>`,
-          )
-          .join('');
-        if (!themeItems && !cmdItems) {
-          return `<p class="extension-doc-muted">${installed ? 'No contributed commands or icon themes detected.' : 'Install this extension to inspect its contributed features.'}</p>`;
-        }
-        return [
-          themeItems ? `<h2>File Icon Themes</h2><ul>${themeItems}</ul>` : '',
-          cmdItems ? `<h2>Commands</h2><ul>${cmdItems}</ul>` : '',
-        ].join('');
-      }
-
-      if (activeTab === 'changelog') {
-        if (detail.loadingDocs && !detail.docs?.changelog) {
-          return '<p class="extension-doc-muted">Loading changelog…</p>';
-        }
-        if (detail.docs?.changelog) {
-          return renderMarkdown(detail.docs.changelog);
-        }
-        return '<p class="extension-doc-muted">No changelog is available for this extension.</p>';
-      }
-
-      // details tab
-      if (detail.loadingDocs && !detail.docs?.readme) {
-        return '<p class="extension-doc-muted">Loading README…</p>';
-      }
-      if (detail.docs?.readme) {
-        return renderMarkdown(detail.docs.readme);
-      }
-      return `<h2>${escapeHtml(extension.displayName)}</h2><p>${escapeHtml(extension.description || 'No additional details are available for this extension.')}</p><p>Extension ID: <code>${escapeHtml(extension.identifier)}</code></p>`;
-    };
-
-    const categoriesHtml =
-      detail.docs?.categories?.length
-        ? `<h2>Categories</h2><div class="extension-categories">${detail.docs.categories
-            .map((cat) => `<span class="extension-category-chip">${escapeHtml(cat)}</span>`)
-            .join('')}</div>`
-        : '';
-
-    const setIconThemeBtn =
-      installed && iconThemes.length > 0
-        ? `<button type="button" class="extension-primary-action" data-action="set-icon-theme">Set File Icon Theme</button>`
-        : '';
-
-    const setColorThemeBtn =
-      installed && colorThemes.length > 0
-        ? `<button type="button" class="extension-primary-action" data-action="set-color-theme">Set Color Theme</button>`
-        : '';
-
-    const primaryInstallBtn = installed
-      ? `<button type="button" disabled>Installed</button>`
-      : `<button type="button" class="extension-primary-action" data-action="install">Install</button>`;
-
-    const lastUpdated = detail.docs?.publishedDate
-      ? new Date(detail.docs.publishedDate).toLocaleDateString()
-      : null;
-
-    view.innerHTML = `
-      <div class="extension-detail-scroll">
-        <header class="extension-detail-header">
-          ${icon}
-          <div class="extension-detail-heading">
-            <h1>${escapeHtml(extension.displayName)}</h1>
-            <div class="extension-detail-publisher">${publisher}</div>
-            <div class="extension-detail-stats"><span>⇩ ${downloads}</span><span>${escapeHtml(rating)}</span></div>
-          </div>
-          <p class="extension-detail-description">${escapeHtml(extension.description || 'No description provided.')}</p>
-          <div class="extension-detail-actions">
-            ${setColorThemeBtn}
-            ${setIconThemeBtn}
-            ${primaryInstallBtn}
-            <button type="button" data-action="open-marketplace">Open in Open VSX</button>
-          </div>
-        </header>
-        <nav class="extension-detail-tabs" role="tablist">
-          <button type="button" role="tab" data-tab="details" class="${activeTab === 'details' ? 'active' : ''}">DETAILS</button>
-          <button type="button" role="tab" data-tab="features" class="${activeTab === 'features' ? 'active' : ''}">FEATURES</button>
-          <button type="button" role="tab" data-tab="changelog" class="${activeTab === 'changelog' ? 'active' : ''}">CHANGELOG</button>
-        </nav>
-        <div class="extension-detail-content">
-          <section class="extension-readme md-preview-body">${renderBodyHtml()}</section>
-          <aside class="extension-installation-info">
-            <h2>Installation</h2>
-            <dl>
-              <dt>Identifier</dt><dd>${escapeHtml(extension.identifier)}</dd>
-              <dt>Version</dt><dd>${version}</dd>
-              <dt>Downloads</dt><dd>${downloads}</dd>
-              <dt>Rating</dt><dd>${escapeHtml(rating)}</dd>
-              ${detail.docs?.license ? `<dt>License</dt><dd>${escapeHtml(detail.docs.license)}</dd>` : ''}
-              ${lastUpdated ? `<dt>Updated</dt><dd>${escapeHtml(lastUpdated)}</dd>` : ''}
-            </dl>
-            <h2>Marketplace</h2>
-            <a href="${escapeHtml(marketplaceUrl)}" data-action="open-marketplace-link">Open VSX</a>
-            ${categoriesHtml}
-          </aside>
-        </div>
-      </div>
-    `;
-
-    view.querySelector<HTMLImageElement>('.extension-detail-icon')?.addEventListener('error', (event) => {
-      const img = event.currentTarget as HTMLImageElement;
-      const fallback = document.createElement('div');
-      fallback.className = 'extension-detail-icon extension-icon-fallback';
-      fallback.textContent = '◇';
-      img.replaceWith(fallback);
-    }, { once: true });
-
-    view.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((tabBtn) => {
-      tabBtn.addEventListener('click', () => {
-        const nextTab = tabBtn.dataset.tab as 'details' | 'features' | 'changelog';
-        detail.activeTab = nextTab;
-        this.extensionDetails.set(path, detail);
-        this.showExtensionDetailsTab(path);
-      });
-    });
-
-    view.querySelector('[data-action="set-icon-theme"]')?.addEventListener('click', () => {
-      const theme = iconThemes[0];
-      if (!theme) return;
-      void this.applySettings({ iconTheme: theme.id });
-    });
-
-    view.querySelector('[data-action="set-color-theme"]')?.addEventListener('click', () => {
-      this.openColorThemePicker({ filterExtensionId: extension.identifier });
-    });
-
-    view.querySelector('[data-action="open-marketplace"]')?.addEventListener('click', () => {
-      void window.electronAPI.openExternal(marketplaceUrl);
-    });
-    view.querySelector('[data-action="open-marketplace-link"]')?.addEventListener('click', (event) => {
-      event.preventDefault();
-      void window.electronAPI.openExternal(marketplaceUrl);
-    });
-
-    view.querySelectorAll<HTMLAnchorElement>('.extension-readme a[href]').forEach((anchor) => {
-      anchor.addEventListener('click', (event) => {
-        const href = anchor.getAttribute('href') ?? '';
-        if (/^https?:\/\//i.test(href)) {
-          event.preventDefault();
-          void window.electronAPI.openExternal(href);
-        }
-      });
-    });
-
-    view.querySelector<HTMLButtonElement>('[data-action="install"]')?.addEventListener('click', async (event) => {
-      const button = event.currentTarget as HTMLButtonElement;
-      button.disabled = true;
-      button.textContent = 'Installing…';
-      try {
-        await this.installMarketplaceExtension(extension);
-        this.extensionDetails.set(path, { ...detail, extension, installed: true });
-        this.showExtensionDetailsTab(path);
-      } catch (error) {
-        button.disabled = false;
-        button.textContent = 'Retry';
-        window.alert(`Failed to install extension:\n\n${error instanceof Error ? error.message : String(error)}`);
-      }
-    });
-
-    this.statusBar.setFile(`Extension: ${extension.displayName}`);
-    this.statusBar.setInternalPage('Extension');
-    this.views.updateRunButtonForActiveTab();
-
-    // Load README.md / CHANGELOG.md asynchronously once per opened extension.
-    if (!detail.docs && !detail.loadingDocs) {
-      detail.loadingDocs = true;
-      this.extensionDetails.set(path, detail);
-      void this.loadExtensionDocsForTab(path, extension, installed);
-    }
-  }
-
-  private async loadExtensionDocsForTab(
-    path: string,
-    extension: MarketplaceExtensionResult,
-    installed: boolean,
-  ): Promise<void> {
-    let localDocs: { readme: string | null; changelog: string | null } = { readme: null, changelog: null };
-    if (installed) {
-      localDocs = await this.vsixStore.getExtensionDocs(extension.identifier);
-    }
-
-    let remoteDocs: MarketplaceExtensionDetails = {
-      readme: null,
-      changelog: null,
-      categories: [],
-      tags: [],
-      license: null,
-      repository: null,
-      homepage: null,
-      publishedDate: null,
-    };
-
-    if ((!localDocs.readme || !localDocs.changelog) && extension.publisher && extension.name) {
-      try {
-        remoteDocs = await window.electronAPI.getMarketplaceExtensionDetails(
-          extension.publisher,
-          extension.name,
-          extension.version,
-        );
-      } catch {
-        /* ignore network errors; fall back to local docs or description */
-      }
-    }
-
-    const current = this.extensionDetails.get(path);
-    if (!current) return;
-    current.loadingDocs = false;
-    current.docs = {
-      readme: localDocs.readme ?? remoteDocs.readme,
-      changelog: localDocs.changelog ?? remoteDocs.changelog,
-      categories: remoteDocs.categories,
-      tags: remoteDocs.tags,
-      license: remoteDocs.license,
-      repository: remoteDocs.repository,
-      homepage: remoteDocs.homepage,
-      publishedDate: remoteDocs.publishedDate,
-    };
-    this.extensionDetails.set(path, current);
-
-    if (this.tabs.getActivePath() === path) {
-      this.showExtensionDetailsTab(path);
-    }
+    this.extensionDetailsView.show(path);
   }
 
   private async refreshGitBranch(): Promise<void> {
@@ -3144,144 +2691,18 @@ class NexusApp {
     }
   }
 
-  /** Show the NexCode license in a terminal message. */
+  /** Show the NexCode license modal. */
   private async showLicense(): Promise<void> {
-    const licenseText = [
-      '─'.repeat(60),
-      'NexCode IDE — License',
-      '─'.repeat(60),
-      'MIT License',
-      '',
-      'Copyright (c) 2026 Hyggshi OS major project center',
-      '',
-      'Permission is hereby granted, free of charge, to any person',
-      'obtaining a copy of this software and associated documentation',
-      'files (the "Software"), to deal in the Software without',
-      'restriction, including without limitation the rights to use,',
-      'copy, modify, merge, publish, distribute, sublicense, and/or',
-      'sell copies of the Software, and to permit persons to whom the',
-      'Software is furnished to do so, subject to the following',
-      'conditions:',
-      '',
-      'The above copyright notice and this permission notice shall be',
-      'included in all copies or substantial portions of the Software.',
-      '',
-      'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,',
-      'EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES',
-      'OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND',
-      'NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT',
-      'HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,',
-      'WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING',
-      'FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR',
-      'OTHER DEALINGS IN THE SOFTWARE.',
-      '─'.repeat(60),
-    ].join('\n');
-
-    // Show in a modal overlay
-    const existing = document.getElementById('license-modal');
-    if (existing) { existing.remove(); return; }
-    const modal = document.createElement('div');
-    modal.id = 'license-modal';
-    modal.className = 'license-modal';
-    modal.innerHTML = `
-      <div class="license-modal-box">
-        <div class="license-modal-header">
-          <span>NexCode IDE — License</span>
-          <button id="btn-license-close" class="icon-btn" title="Close">×</button>
-        </div>
-        <pre class="license-modal-body">${escapeHtml(licenseText)}</pre>
-      </div>
-    `;
-    document.body.appendChild(modal);
-    document.getElementById('btn-license-close')?.addEventListener('click', () => modal.remove());
-    modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
+    showLicenseModal();
   }
 
   private async openReportIssue(): Promise<void> {
-    try {
-      await window.electronAPI.openExternal('https://github.com/Hyggshi-OS-project-center/NexCode/issues/new');
-    } catch {
-      window.alert('Please report issues at: https://github.com/Hyggshi-OS-project-center/NexCode/issues/new');
-    }
+    await openReportIssue();
   }
 
   /** Show About dialog — opens native BrowserWindow on desktop, or sleek modal on web. */
   private async showAbout(): Promise<void> {
-    const isDesktop = Boolean((window.electronAPI as any)?.isDesktop && !(window.electronAPI as any)?.isWeb);
-    if (isDesktop && typeof window.electronAPI?.showAboutWindow === 'function') {
-      try {
-        window.electronAPI.showAboutWindow();
-        return;
-      } catch {
-        /* fallback to in-app modal */
-      }
-    }
-
-    // Web / In-app About Modal
-    const existing = document.getElementById('about-modal');
-    if (existing) {
-      existing.remove();
-      return;
-    }
-
-    const version = __NEXCODE_VERSION__;
-    const edition = isDesktop ? 'Desktop' : 'Web Edition';
-    const userAgent = navigator.userAgent;
-    const metaText = [
-      '© 2026 Hyggshi OS major project center',
-      `Platform: ${edition}`,
-      `Browser: ${navigator.appName || 'Web'}`,
-      `User Agent: ${userAgent}`,
-      'Hyggshi OS Engine 2.4.0',
-    ].join('\n');
-
-    const modal = document.createElement('div');
-    modal.id = 'about-modal';
-    modal.className = 'about-modal';
-    modal.innerHTML = `
-      <div class="about-modal-box">
-        <div class="about-modal-logo" aria-hidden="true">
-          <svg viewBox="0 0 48 48" width="56" height="56"><path fill="currentColor" d="M24 4l18 10.5v19L24 44 6 33.5v-19L24 4z"/></svg>
-        </div>
-        <h2 class="about-modal-title">NexCode IDE</h2>
-        <p class="about-modal-tagline">A world-class code editor at its core, enhanced with integrated tools and AI-ready workflows.</p>
-        <p class="about-modal-version">Version <code>${version} (${edition})</code></p>
-        <pre class="about-modal-meta">${escapeHtml(metaText)}</pre>
-        <div class="about-modal-actions">
-          <button type="button" class="about-modal-btn" id="btn-about-copy">Copy</button>
-          <button type="button" class="about-modal-btn primary" id="btn-about-ok">OK</button>
-        </div>
-      </div>
-    `;
-
-    document.body.appendChild(modal);
-
-    const closeModal = () => modal.remove();
-    document.getElementById('btn-about-ok')?.addEventListener('click', closeModal);
-    document.getElementById('btn-about-copy')?.addEventListener('click', () => {
-      const fullInfo = `NexCode IDE\nVersion: ${version} (${edition})\n${metaText}`;
-      void navigator.clipboard.writeText(fullInfo).then(() => {
-        const btn = document.getElementById('btn-about-copy');
-        if (btn) {
-          btn.textContent = 'Copied!';
-          setTimeout(() => {
-            if (btn) btn.textContent = 'Copy';
-          }, 1500);
-        }
-      });
-    });
-
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) closeModal();
-    });
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        closeModal();
-        window.removeEventListener('keydown', onKeyDown);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
+    await showAboutModal(__NEXCODE_VERSION__);
   }
 
   private onEditorChange(path: string): void {
@@ -3386,40 +2807,16 @@ class NexusApp {
     return true;
   }
 
-  /** Load recent-files list from main process (newest first). */
   private async refreshRecentFiles(): Promise<string[]> {
-    try { return await window.electronAPI.getRecentFiles(); } catch { return []; }
+    return this.recentFiles.refresh();
   }
 
-  /**
-   * Push a path to the recent-files list and update the in-memory cache.
-   * Skips the special welcome / release-notes / untitled-stub paths so the
-   * menu doesn't fill up with junk entries.
-   */
   private async pushRecent(path: string): Promise<void> {
-    if (!path) return;
-    if (this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH) return;
-    if (isVirtualUntitledPath(path) || /untitled-\d+\.txt$/.test(basename(path))) return;
-    try {
-      this.recentFilesCache = await window.electronAPI.pushRecentFile(path);
-      this.recentFilesCacheAt = Date.now();
-    } catch {
-      /* non-fatal */
-    }
+    await this.recentFiles.push(path);
   }
 
-  /** Cache the most recent recent-files snapshot so the menu doesn't refetch every open. */
-  private recentFilesCache: string[] = [];
-  private recentFilesCacheAt = 0;
-
-  /** Recent files (max 10) with a fallback cache so the File menu can open instantly. */
   private async getRecentFilesCached(force = false): Promise<string[]> {
-    const stale = Date.now() - this.recentFilesCacheAt > 5_000;
-    if (force || stale || this.recentFilesCacheAt === 0) {
-      this.recentFilesCache = await this.refreshRecentFiles();
-      this.recentFilesCacheAt = Date.now();
-    }
-    return this.recentFilesCache;
+    return this.recentFiles.getCached(force);
   }
 
   /**
@@ -3428,7 +2825,7 @@ class NexusApp {
    * sit exactly where users expect them.
    */
   private buildFileMenuItems(): MenuItem[] {
-    const recent = this.recentFilesCache;
+    const recent = this.recentFiles.getSnapshot();
     const recentSubmenu: MenuItem[] = recent.length === 0
       ? [{ label: '(No recent files)', disabled: true }]
       : [
@@ -3615,30 +3012,23 @@ class NexusApp {
 
   /** Format a recent-files entry: "filename.ext  —  /path/to/dir" */
   private shortenRecentLabel(filePath: string): string {
-    const filename = filePath.split(/[/\\]/).pop() ?? filePath;
-    const dir = filePath.substring(0, filePath.length - filename.length).replace(/[/\\]+$/, '');
-    const shortDir = dir.length > 40 ? `…${dir.slice(-37)}` : dir;
-    return shortDir ? `${filename}  \u2014  ${shortDir}` : filename;
+    return RecentFilesService.shortenLabel(filePath);
   }
 
   private async openRecentFile(filePath: string): Promise<void> {
-    // Best-effort existence check so we can remove stale entries from the list.
     const exists = await window.electronAPI.exists(filePath);
     if (!exists) {
       const updated = await window.electronAPI.removeRecentFile(filePath);
-      this.recentFilesCache = updated;
-      this.recentFilesCacheAt = Date.now();
+      this.recentFiles.setCache(updated);
       document.getElementById('status-file')!.textContent = `Removed missing file: ${filePath.split(/[/\\]/).pop()}`;
       return;
     }
     await this.openFile(filePath);
-    this.recentFilesCache = await this.refreshRecentFiles();
-    this.recentFilesCacheAt = Date.now();
+    await this.recentFiles.refresh();
   }
 
   private async clearRecentFiles(): Promise<void> {
-    this.recentFilesCache = await window.electronAPI.clearRecentFiles();
-    this.recentFilesCacheAt = Date.now();
+    await this.recentFiles.clear();
   }
 
   private async saveFile(path: string, showFeedback: boolean): Promise<void> {
@@ -3706,120 +3096,19 @@ class NexusApp {
   }
 
   private startFileChangeWatcher(): void {
-    if (this.fileWatchTimer !== null) return;
-    this.fileWatchTimer = window.setInterval(() => {
-      void this.pollOpenFileChanges();
-    }, 1200);
-    // Also periodically refresh git status so Source Control stays up to date
-    // even when files change outside the editor (e.g. git operations in terminal).
-    if (this.gitRefreshTimer === null) {
-      this.gitRefreshTimer = window.setInterval(() => {
-        void this.gitPanel.refresh().then((s) => this.statusBar.setBranch(s?.branch ?? null, s?.isRepo));
-      }, 10000);
-    }
-  }
-
-  private async pollOpenFileChanges(): Promise<void> {
-    if (this.checkingFileChanges) return;
-    this.checkingFileChanges = true;
-    try {
-      for (const tab of this.tabs.getTabs()) {
-        await this.checkOpenFileChange(tab.path);
-      }
-    } finally {
-      this.checkingFileChanges = false;
-    }
-  }
-
-  private async checkOpenFileChange(path: string): Promise<void> {
-    if (this.releaseNotes.isReleaseNotesPath(path)) return;
-    // Don't reload files while the diff editor is actively reviewing AI changes
-    if (this.diffEditorActive) return;
-    const previous = this.docs.fileSnapshots.get(path);
-    if (!previous) {
-      await this.updateFileSnapshot(path);
-      return;
-    }
-
-    const stat = await this.safeStat(path);
-    if (!stat || stat.isDirectory) return;
-    if (stat.size === previous.size && stat.mtimeMs === previous.mtimeMs) return;
-
-    if (this.docs.dirtyFiles.has(path)) {
-      document.getElementById('status-file')!.textContent = `${path.split(/[/\\]/).pop()} changed on disk`;
-      await this.refreshBaselineFromDisk(path);
-      return;
-    }
-
-    await this.reloadOpenFileFromDisk(path, stat);
-  }
-
-  /**
-   * If another program changed the file, make its version the "Don't Save" baseline,
-   * so discarding our edits never overwrites that change.
-   */
-  private async refreshBaselineFromDisk(path: string): Promise<void> {
-    const previous = this.docs.fileSnapshots.get(path);
-    const stat = await this.safeStat(path);
-    if (!previous || !stat || stat.isDirectory) return;
-    if (stat.size === previous.size && stat.mtimeMs === previous.mtimeMs) return;
-    this.docs.originalContent.set(path, await window.electronAPI.readFile(path));
-    this.docs.setSnapshot(path, stat);
-  }
-
-  private async reloadOpenFileFromDisk(path: string, stat?: FileStatResult): Promise<void> {
-    try {
-      if (this.docs.forceTextOpen.has(path)) {
-        const content = await window.electronAPI.readFile(path);
-        this.editor.updateFileContent(path, content);
-        this.docs.originalContent.set(path, content);
-        this.tabs.setDirty(path, false);
-      } else {
-        const result = await window.electronAPI.readFileForEditor(path);
-        if (result.isBinary) {
-          this.docs.binaryMeta.set(path, result);
-          if (this.tabs.getActivePath() === path) this.views.showBinaryTab(path);
-        } else {
-          this.docs.binaryMeta.delete(path);
-          this.editor.updateFileContent(path, result.content ?? '');
-          this.docs.originalContent.set(path, result.content ?? '');
-          this.tabs.setDirty(path, false);
-          if (this.tabs.getActivePath() === path) {
-            this.editor.show();
-            this.binaryView.hide();
-            void this.refreshOutline();
-          }
-        }
-      }
-
-      this.docs.dirtyFiles.delete(path);
-      const latest = stat ?? (await this.safeStat(path));
-      if (latest && !latest.isDirectory) {
-        this.docs.setSnapshot(path, latest);
-      }
-      document.getElementById('status-file')!.textContent = `Updated ${path.split(/[/\\]/).pop()} from disk`;
-      this.explorer.getTimeline().push(path, 'Updated');
-    } catch {
-      // Monaco can throw "Canceled: Canceled" if updateFileContent conflicts
-      // with an in-progress view state restore or suggestion widget operation.
-      // This is non-fatal — the editor will pick up the file content on the
-      // next poll cycle or when the user focuses the tab.
-    }
+    this.fileWatcher.start();
   }
 
   private async updateFileSnapshot(path: string): Promise<void> {
-    if (this.releaseNotes.isReleaseNotesPath(path) || isVirtualUntitledPath(path)) return;
-    const stat = await this.safeStat(path);
-    if (!stat || stat.isDirectory) return;
-    this.docs.setSnapshot(path, stat);
+    await this.fileWatcher.updateSnapshot(path);
+  }
+
+  private async refreshBaselineFromDisk(path: string): Promise<void> {
+    await this.fileWatcher.refreshBaselineFromDisk(path);
   }
 
   private async safeStat(path: string): Promise<FileStatResult | null> {
-    try {
-      return await window.electronAPI.stat(path);
-    } catch {
-      return null;
-    }
+    return this.fileWatcher.safeStat(path);
   }
 
   /**

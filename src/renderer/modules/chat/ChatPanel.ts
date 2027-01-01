@@ -27,6 +27,7 @@ import {
 } from '../../../shared/types';
 import { formatImageSize, processImageForAi } from '../../utils/imageProcessor';
 import { bindReliableTextFocus } from '../../utils/textInputFocus';
+import { escapeChatAttr, escapeChatHtml, escapeRawChatHtml, guessChatMimeType as guessMimeType, renderChatMarkdown } from './chatMarkdown';
 
 interface ChatDisplayMessage {
   id: number;
@@ -1726,145 +1727,19 @@ export class ChatPanel {
   }
 
   private escapeHtml(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/\n/g, '<br>');
+    return escapeChatHtml(text);
   }
 
   private escapeAttr(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/"/g, '&quot;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+    return escapeChatAttr(text);
   }
 
   private escapeRawHtml(text: string): string {
-    return text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+    return escapeRawChatHtml(text);
   }
 
   private renderMarkdown(text: string): string {
-    // ── Step 1: extract fenced code blocks (preserved verbatim) ──
-    const codeBlocks: string[] = [];
-    let result = text.replace(
-      /```(\w*)\n([\s\S]*?)```/g,
-      (_match, lang: string, code: string) => {
-        const token = `@@CHAT_CODE_BLOCK_${codeBlocks.length}@@`;
-        const langLabel = this.escapeRawHtml(lang || 'code');
-        const escapedCode = this.escapeRawHtml(code);
-        codeBlocks.push(
-          `<div class="chat-code-block"><div class="chat-code-header"><span class="chat-code-lang">${langLabel}</span><button type="button" class="chat-code-copy">Copy</button></div><pre><code>${escapedCode}</code></pre></div>`,
-        );
-        return token;
-      },
-    );
-
-    // ── Step 2: process line-by-line for block elements ──────────
-    const lines = result.split('\n');
-    const output: string[] = [];
-    let inList = false;
-    let listTag = '';
-
-    const flushList = () => {
-      if (inList) {
-        output.push(`</${listTag}>`);
-        inList = false;
-        listTag = '';
-      }
-    };
-
-    for (const rawLine of lines) {
-      // Horizontal rule
-      if (/^---+$/.test(rawLine.trim())) {
-        flushList();
-        output.push('<hr style="border:none;border-top:1px solid var(--border-subtle);margin:8px 0;">');
-        continue;
-      }
-
-      // ATX headings ### ## #
-      const headingMatch = rawLine.match(/^(#{1,3})\s+(.*)/);
-      if (headingMatch) {
-        flushList();
-        const level = headingMatch[1].length;
-        const content = this.escapeRawHtml(headingMatch[2]);
-        output.push(`<h${level} class="chat-md-h${level}">${content}</h${level}>`);
-        continue;
-      }
-
-      // Unordered list item (- or *)
-      const ulMatch = rawLine.match(/^(\s*)[*-]\s+(.*)/);
-      if (ulMatch) {
-        if (!inList || listTag !== 'ul') {
-          flushList();
-          output.push('<ul class="chat-md-list">');
-          inList = true;
-          listTag = 'ul';
-        }
-        output.push(`<li>${this.escapeRawHtml(ulMatch[2])}</li>`);
-        continue;
-      }
-
-      // Ordered list item (1. 2. etc.)
-      const olMatch = rawLine.match(/^(\s*)\d+\.\s+(.*)/);
-      if (olMatch) {
-        if (!inList || listTag !== 'ol') {
-          flushList();
-          output.push('<ol class="chat-md-list">');
-          inList = true;
-          listTag = 'ol';
-        }
-        output.push(`<li>${this.escapeRawHtml(olMatch[2])}</li>`);
-        continue;
-      }
-
-      // Regular line.
-      // This MUST be escaped: everything reaching here is untrusted model
-      // output (which routinely echoes back file contents). Leaving it raw
-      // let `<img src=x onerror=...>` execute inside the Electron renderer.
-      // Headings and list items above are already escaped the same way.
-      flushList();
-      output.push(this.escapeRawHtml(rawLine));
-    }
-
-    flushList();
-    result = output.join('\n');
-
-    // ── Step 3: inline styles ─────────────────────────────────────
-    // Escape HTML in non-list, non-heading portions is tricky after
-    // we've already inserted HTML tags. We escape before block parsing
-    // for plain lines, so just apply inline patterns now.
-    result = result.replace(/!\[([^\]\n]*)\](?:<br>|\s)*\((https?:\/\/[^\s)<]+|data:image\/[^\s)<]+)\)/g, (_m, alt: string, url: string) => {
-      const safeAlt = alt.trim() || 'Generated image';
-      return `<div class="chat-md-image"><img class="chat-generated-img" src="${url}" alt="${safeAlt}" loading="lazy" /></div>`;
-    });
-    // Markdown links [label](https://...)
-    result = result.replace(/\[([^\]\n]+)\](?:<br>|\s)*\((https?:\/\/[^\s)<]+)\)/g, (_m, label: string, url: string) => {
-      return `<a class="chat-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-    });
-    // Bare URLs not already inside an HTML attribute (href="..." / src="...")
-    result = result.replace(/(^|[\s(>])(https?:\/\/[^\s<)"']+)/g, (_m, prefix: string, url: string) => {
-      return `${prefix}<a class="chat-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`;
-    });
-    result = result.replace(/~~(.+?)~~/g, '<del>$1</del>');
-    result = result.replace(/`([^`\n]+)`/g, '<code class="chat-inline-code">$1</code>');
-    result = result.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    result = result.replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, '<em>$1</em>');
-    // Convert remaining newlines to <br> only outside block HTML tags
-    result = result.replace(/\n(?!<\/?(?:ul|ol|li|h[1-3]|hr))/g, '<br>');
-
-    // ── Step 4: restore code blocks ───────────────────────────────
-    codeBlocks.forEach((block, index) => {
-      result = result.replace(`@@CHAT_CODE_BLOCK_${index}@@`, block);
-    });
-
-    return result;
+    return renderChatMarkdown(text);
   }
 
   // ════════════════════════════════════════════════════════════════
@@ -2209,15 +2084,6 @@ export class ChatPanel {
     }
     return resolved;
   }
-}
-
-function guessMimeType(name: string): string {
-  const ext = name.split('.').pop()?.toLowerCase();
-  if (ext === 'json') return 'application/json';
-  if (ext === 'html') return 'text/html';
-  if (ext === 'css') return 'text/css';
-  if (ext === 'md') return 'text/markdown';
-  return 'text/plain';
 }
 
 function openRouterModelSupportsImages(model: string): boolean {

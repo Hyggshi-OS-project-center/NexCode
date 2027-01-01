@@ -16,9 +16,23 @@ module.exports = async function afterPack(context) {
 
   // ---- Linux: verify chrome-sandbox is preserved ----
   if (context.electronPlatformName === 'linux') {
+    ensureNodePty(context);
     ensureChromeSandbox(context);
   }
 };
+
+/** Fail the build if the integrated terminal's native module was not packaged. */
+function ensureNodePty(context) {
+  const { Arch } = require('builder-util');
+  const base = path.join(context.appOutDir, 'resources', 'app.asar.unpacked', 'node_modules', 'node-pty');
+  const candidates = [
+    path.join(base, 'build', 'Release', 'pty.node'),
+    path.join(base, 'prebuilds', `linux-${Arch[context.arch]}`, 'pty.node'),
+  ];
+  if (!candidates.some((file) => fs.existsSync(file))) {
+    throw new Error('[afterPack] node-pty has no Linux pty.node - run "npm rebuild node-pty" first');
+  }
+}
 
 /** Embed icon into the Windows executable (rcedit). */
 async function embedIcon(context) {

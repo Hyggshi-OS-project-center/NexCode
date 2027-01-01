@@ -40,6 +40,7 @@
     "pack:linux": "npm run build && node scripts/pack-linux.mjs",
     "pack:portable:linux": "npm run rebuild:native:offline && npm run build && node scripts/pack-portable.mjs --linux",
     "packfast:portable:linux": "npm run rebuild:native:offline && npm run buildfast && node scripts/pack-portable.mjs --linux",
+    "pack:snap": "npm run build && electron-builder --linux snap --x64 --publish never --config.npmRebuild=false",
     "rebuild:native": "electron-builder install-app-deps",
     "rebuild:native:offline": "node scripts/rebuild-native-offline.mjs",
     "start": "node scripts/start-electron.mjs",
@@ -189,6 +190,12 @@
           ]
         }
       ]
+    },
+    "snap": {
+      "confinement": "classic",
+      "grade": "stable",
+      "summary": "NexCode IDE - desktop code editor",
+      "artifactName": "nexcode-ide-${version}-${arch}.${ext}"
     },
     "deb": {
       "compression": "xz",

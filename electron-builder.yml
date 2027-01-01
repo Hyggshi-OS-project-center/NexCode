@@ -96,6 +96,9 @@ deb:
     - libxtst6
     - libasound2
 
+snap:
+  license: MIT
+
 rpm:
   afterInstall: scripts/linux-after-install.sh
 

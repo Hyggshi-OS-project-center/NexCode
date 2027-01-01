@@ -75,6 +75,7 @@ import { downloadSingleFile, exportWorkspaceAsZip, importZipArchive } from './ut
 import { SessionManager } from './modules/session/SessionManager';
 
 import { installBrowserElectronAPI } from './platform/browserElectronAPI';
+import { DocumentStore } from './services/DocumentStore';
 import { NotificationCenter } from './workbench/notifications/NotificationCenter';
 import { SidebarResizers } from './workbench/layout/SidebarResizers';
 
@@ -87,24 +88,15 @@ function getRandomSplashImageUrl(): string {
 
 installBrowserElectronAPI();
 
-interface WatchedFileSnapshot {
-  size: number;
-  mtimeMs: number;
-}
-
 class NexusApp {
   private settings: AppSettings = { ...DEFAULT_SETTINGS };
   private workspacePath: string | null = null;
-  private dirtyFiles = new Set<string>();
   private pluginHost = new PluginHost();
   private vsixStore = new VsixExtensionStore((themeId) => {
     if (themeId && this.settings.theme !== themeId) {
       void this.applySettings({ theme: themeId as AppTheme });
     }
   });
-  private binaryMeta = new Map<string, ReadFileForEditorResult>();
-  private forceTextOpen = new Set<string>();
-  private fileSnapshots = new Map<string, WatchedFileSnapshot>();
   private fileWatchTimer: number | null = null;
   private gitRefreshTimer: number | null = null;
   private gitRefreshDebounce: number | null = null;
@@ -112,9 +104,8 @@ class NexusApp {
   private unicodeHighlightDisabled = false;
   /** Temporarily prevents auto-save while the unsaved changes dialog is showing */
   private autoSaveSuspended = false;
-  /** Original file content at last save — used to restore when user clicks "Don't Save" */
-  private originalContent = new Map<string, string>();
   private sessionManager = new SessionManager();
+  private docs = new DocumentStore();
   private notificationCenter = new NotificationCenter();
   private sidebarResizers = new SidebarResizers(() => this.editor.layout());
   private hasCommandLineOpenPaths = false;
@@ -1099,7 +1090,7 @@ class NexusApp {
       this.explorer.hide();
       this.searchPanel ??= new SearchPanel(document.getElementById('panel-search')!, {
         root: () => this.workspacePath,
-        hasUnsaved: () => this.dirtyFiles.size > 0,
+        hasUnsaved: () => this.docs.dirtyFiles.size > 0,
         open: (path, line, column) => void this.openFile(path).then(() => this.editor.revealLine(line, column)),
       });
       requestAnimationFrame(() => this.searchPanel?.focus());
@@ -1416,7 +1407,7 @@ class NexusApp {
     const path = this.tabs.getActivePath();
     if (!path) return;
     if (this.releaseNotes.isReleaseNotesPath(path) || path.startsWith('__nexcode_extension__/')) return;
-    if (this.binaryMeta.has(path) && !this.forceTextOpen.has(path)) return;
+    if (this.docs.isBinaryView(path)) return;
 
     // For HTML/HTM files, open the BrowserView (embedded browser tab) instead of
     const ext = path.split('.').pop()?.toLowerCase() ?? '';
@@ -1437,7 +1428,7 @@ class NexusApp {
       return;
     }
 
-    if (this.dirtyFiles.has(path)) await this.saveFile(path, false);
+    if (this.docs.dirtyFiles.has(path)) await this.saveFile(path, false);
 
     const spec = getRunSpec(path, this.settings.terminalShell, {
       cwd: this.terminal.getTerminalCwd(),
@@ -2672,7 +2663,7 @@ class NexusApp {
     const openTabs = this.tabs.getTabs().filter((t) => !t.path.startsWith('__nexcode_diff__:')).map((t) => ({
       path: t.path,
       name: t.name,
-      isDirty: this.dirtyFiles.has(t.path),
+      isDirty: this.docs.dirtyFiles.has(t.path),
     }));
     this.sessionManager.updateSession({
       workspacePath: this.workspacePath,
@@ -2728,10 +2719,10 @@ class NexusApp {
                 baseDiskContent = draft.originalContent ?? '';
               }
             }
-            this.originalContent.set(tabInfo.path, draft.originalContent ?? baseDiskContent);
+            this.docs.originalContent.set(tabInfo.path, draft.originalContent ?? baseDiskContent);
             this.tabs.openTab(tabInfo.path);
             await this.showTextTab(tabInfo.path, draft.content);
-            this.dirtyFiles.add(tabInfo.path);
+            this.docs.dirtyFiles.add(tabInfo.path);
             this.tabs.setDirty(tabInfo.path, true);
             await this.updateFileSnapshot(tabInfo.path);
           } catch (err) {
@@ -2739,7 +2730,7 @@ class NexusApp {
           }
         } else if (this.isVirtualUntitledPath(tabInfo.path)) {
           // Empty virtual untitled tab — restore in memory without creating a file on disk
-          this.originalContent.set(tabInfo.path, '');
+          this.docs.originalContent.set(tabInfo.path, '');
           this.tabs.openTab(tabInfo.path);
           await this.showTextTab(tabInfo.path, '');
         } else {
@@ -3423,7 +3414,7 @@ class NexusApp {
     }
 
     // Purely in-memory tab — never create a file on disk until the user explicitly saves.
-    this.originalContent.set(virtualPath, '');
+    this.docs.originalContent.set(virtualPath, '');
     this.tabs.openTab(virtualPath);
     document.getElementById('extension-detail-view')?.classList.add('hidden');
     document.getElementById('settings-view')?.classList.add('hidden');
@@ -3464,26 +3455,26 @@ class NexusApp {
     // the File menu's "Open Recent" section and persists across sessions.
     void this.pushRecent(path);
 
-    if (!forceText && !this.forceTextOpen.has(path)) {
+    if (!forceText && !this.docs.forceTextOpen.has(path)) {
       const result = await window.electronAPI.readFileForEditor(path);
       if (result.isBinary) {
-        this.binaryMeta.set(path, result);
+        this.docs.binaryMeta.set(path, result);
         this.showBinaryTab(path);
         this.pluginHost.emit('fileOpened', path);
         return;
       }
-      this.binaryMeta.delete(path);
+      this.docs.binaryMeta.delete(path);
       await this.showTextTab(path, result.content ?? '');
     } else {
       const content = await window.electronAPI.readFile(path);
-      this.binaryMeta.delete(path);
+      this.docs.binaryMeta.delete(path);
       await this.showTextTab(path, content, true);
     }
 
     await this.updateFileSnapshot(path);
     // Store original content so we can restore it if user clicks "Don't Save"
-    if (!this.originalContent.has(path)) {
-      this.originalContent.set(path, this.editor.getContent(path));
+    if (!this.docs.originalContent.has(path)) {
+      this.docs.originalContent.set(path, this.editor.getContent(path));
     }
     this.explorer.getTimeline().push(path, 'Opened');
     void this.refreshOutline();
@@ -3510,7 +3501,7 @@ class NexusApp {
   }
 
   private showBinaryTab(path: string): void {
-    const meta = this.binaryMeta.get(path);
+    const meta = this.docs.binaryMeta.get(path);
     if (!meta) return;
 
     this.releaseNotes.hide();
@@ -3523,7 +3514,7 @@ class NexusApp {
       mediaUrl: meta.mediaUrl,
       dataBase64: meta.dataBase64,
       onOpenAnyway: () => {
-        this.forceTextOpen.add(path);
+        this.docs.forceTextOpen.add(path);
         void this.openFile(path, true);
       },
     });
@@ -3548,7 +3539,7 @@ class NexusApp {
     const isExtensionPage = Boolean(path?.startsWith('__nexcode_extension__/'));
     const isVirtual = this.isVirtualUntitledPath(path);
     const isInternal = this.releaseNotes.isReleaseNotesPath(path) || isExtensionPage || isVirtual;
-    const isBinary = Boolean(path && this.binaryMeta.has(path) && !this.forceTextOpen.has(path));
+    const isBinary = Boolean(path && this.docs.isBinaryView(path));
     btn.disabled = isInternal || isBinary;
     btn.classList.toggle('is-disabled', isInternal || isBinary);
     btn.title = isExtensionPage
@@ -3730,7 +3721,7 @@ class NexusApp {
   private async onBeforeTabClose(path: string): Promise<boolean> {
     // Special tabs (release notes, welcome) and non-dirty files can close immediately
     if (this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH || path.startsWith('__nexcode_extension__/')) return true;
-    if (!this.dirtyFiles.has(path)) return true;
+    if (!this.docs.dirtyFiles.has(path)) return true;
     if (this.isVirtualUntitledPath(path) && (this.editor.getContent(path) ?? '').length === 0) return true;
 
     // Cancel any pending auto-save and suspend further auto-saves while dialog is open
@@ -3785,12 +3776,18 @@ class NexusApp {
         resolve(true);
       });
 
-      overlay.querySelector('[data-action="discard"]')?.addEventListener('click', () => {
+      overlay.querySelector('[data-action="discard"]')?.addEventListener('click', async () => {
         console.log('[DISCARD]', path);
 
         if (!this.isVirtualUntitledPath(path)) {
+          // The watcher polls, so it may not have seen a recent outside change yet
+          try {
+            await this.refreshBaselineFromDisk(path);
+          } catch (err) {
+            console.warn('[DISCARD] could not read file from disk', err);
+          }
           // Restore file to its last-saved content (undo auto-save)
-          const saved = this.originalContent.get(path);
+          const saved = this.docs.originalContent.get(path);
           if (saved !== undefined) {
             // Write back original content to disk
             void window.electronAPI.writeFile(path, saved).then(() => {
@@ -3803,9 +3800,9 @@ class NexusApp {
           }
         }
 
-        this.dirtyFiles.delete(path);
+        this.docs.dirtyFiles.delete(path);
         this.tabs.setDirty(path, false);
-        this.originalContent.delete(path);
+        this.docs.originalContent.delete(path);
 
         cleanup();
         resolve(true);
@@ -3927,7 +3924,7 @@ class NexusApp {
 
   /** Called by TabManager when inline rename is confirmed with a new name */
   private async onTabRename(path: string, newName: string): Promise<void> {
-    if (this.dirtyFiles.has(path)) {
+    if (this.docs.dirtyFiles.has(path)) {
       window.alert('Please save the file before renaming.');
       return;
     }
@@ -3954,25 +3951,6 @@ class NexusApp {
       return path;
     };
 
-    const renameMap = <T>(map: Map<string, T>): void => {
-      for (const key of [...map.keys()]) {
-        if (isUnderOld(key)) {
-          const value = map.get(key)!;
-          map.delete(key);
-          map.set(getRenamed(key), value);
-        }
-      }
-    };
-
-    const renameSet = (set: Set<string>): void => {
-      for (const key of [...set]) {
-        if (isUnderOld(key)) {
-          set.delete(key);
-          set.add(getRenamed(key));
-        }
-      }
-    };
-
     const renameStringArray = (items: string[]): void => {
       for (const item of items) {
         if (isUnderOld(item)) {
@@ -3988,31 +3966,11 @@ class NexusApp {
           this.editor.renamePath(tab.path, getRenamed(tab.path));
         }
       });
-      renameMap(this.fileSnapshots);
-      renameMap(this.binaryMeta);
-      renameSet(this.forceTextOpen);
-      renameSet(this.dirtyFiles);
+      this.docs.rename(isUnderOld, getRenamed);
     } else {
       this.tabs.renameTab(oldPath, newPath);
       this.editor.renamePath(oldPath, newPath);
-      if (this.fileSnapshots.has(oldPath)) {
-        const snapshot = this.fileSnapshots.get(oldPath)!;
-        this.fileSnapshots.delete(oldPath);
-        this.fileSnapshots.set(newPath, snapshot);
-      }
-      if (this.binaryMeta.has(oldPath)) {
-        const meta = this.binaryMeta.get(oldPath)!;
-        this.binaryMeta.delete(oldPath);
-        this.binaryMeta.set(newPath, meta);
-      }
-      if (this.forceTextOpen.has(oldPath)) {
-        this.forceTextOpen.delete(oldPath);
-        this.forceTextOpen.add(newPath);
-      }
-      if (this.dirtyFiles.has(oldPath)) {
-        this.dirtyFiles.delete(oldPath);
-        this.dirtyFiles.add(newPath);
-      }
+      this.docs.rename((path) => path === oldPath, () => newPath);
     }
 
     const active = this.tabs.getActivePath();
@@ -4208,7 +4166,7 @@ class NexusApp {
       return;
     }
 
-    if (this.binaryMeta.has(path) && !this.forceTextOpen.has(path)) {
+    if (this.docs.isBinaryView(path)) {
       this.showBinaryTab(path);
       this.statusBar.setFile(path);
       this.browserView.hide();
@@ -4217,12 +4175,12 @@ class NexusApp {
 
     let content = this.editor.getContent(path);
     if (!content && !this.isVirtualUntitledPath(path)) {
-      if (this.forceTextOpen.has(path)) {
+      if (this.docs.forceTextOpen.has(path)) {
         content = await window.electronAPI.readFile(path);
       } else {
         const result = await window.electronAPI.readFileForEditor(path);
         if (result.isBinary) {
-          this.binaryMeta.set(path, result);
+          this.docs.binaryMeta.set(path, result);
           this.showBinaryTab(path);
           this.statusBar.setFile(path);
           return;
@@ -4238,7 +4196,7 @@ class NexusApp {
     const content = this.editor.getContent(path);
     const isVirtualEmpty = this.isVirtualUntitledPath(path) && content.length === 0;
     if (isVirtualEmpty) {
-      this.dirtyFiles.delete(path);
+      this.docs.dirtyFiles.delete(path);
       this.tabs.setDirty(path, false);
       this.sessionManager.removeDraft(path);
       this.syncSessionState();
@@ -4246,12 +4204,12 @@ class NexusApp {
       return;
     }
 
-    this.dirtyFiles.add(path);
+    this.docs.dirtyFiles.add(path);
     this.tabs.setDirty(path, true);
     if (content.length > 0 && path === this.tabs.getActivePath()) {
       this.untitledHint.hide();
     }
-    const original = this.originalContent.get(path);
+    const original = this.docs.originalContent.get(path);
     const tab = this.tabs.getTabs().find((t) => t.path === path);
     const name = tab?.name || path.split(/[/\\]/).pop() || 'untitled';
     const isUntitled = this.isUntitledFilePath(path);
@@ -4262,14 +4220,14 @@ class NexusApp {
 
   private onAutoSave(path: string, _value: string): void {
     if (this.isVirtualUntitledPath(path)) return;
-    if (this.binaryMeta.has(path) && !this.forceTextOpen.has(path)) return;
+    if (this.docs.isBinaryView(path)) return;
     if (this.settings.autoSave && !this.autoSaveSuspended) void this.saveFile(path, false);
   }
 
   private async saveActiveFile(): Promise<void> {
     const path = this.tabs.getActivePath();
     if (!path || this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH) return;
-    if (this.binaryMeta.has(path) && !this.forceTextOpen.has(path)) return;
+    if (this.docs.isBinaryView(path)) return;
     if (this.isVirtualUntitledPath(path)) {
       await this.saveActiveFileAs(path);
       return;
@@ -4287,7 +4245,7 @@ class NexusApp {
   private async saveActiveFileAs(explicitPath?: string): Promise<boolean> {
     const oldPath = explicitPath ?? this.tabs.getActivePath();
     if (!oldPath || this.releaseNotes.isReleaseNotesPath(oldPath) || oldPath === WELCOME_TAB_PATH) return false;
-    if (this.binaryMeta.has(oldPath) && !this.forceTextOpen.has(oldPath)) return false;
+    if (this.docs.isBinaryView(oldPath)) return false;
 
     // Suggest a sensible default file name based on the current path.
     const defaultName = this.isVirtualUntitledPath(oldPath)
@@ -4306,9 +4264,9 @@ class NexusApp {
     // the new path with the just-written content. This is simpler and more
     // robust than mutating model URIs in place.
     const wasActiveTab = this.tabs.getActivePath() === oldPath;
-    this.dirtyFiles.delete(oldPath);
-    this.originalContent.delete(oldPath);
-    this.fileSnapshots.delete(oldPath);
+    this.docs.dirtyFiles.delete(oldPath);
+    this.docs.originalContent.delete(oldPath);
+    this.docs.fileSnapshots.delete(oldPath);
     this.sessionManager.removeDraft(oldPath);
     this.sessionManager.removeDraft(newPath);
     await this.tabs.closeTab(oldPath);
@@ -4323,9 +4281,9 @@ class NexusApp {
       try { await window.electronAPI.unlink(oldPath); } catch { /* ignore */ }
     }
 
-    this.dirtyFiles.delete(newPath);
+    this.docs.dirtyFiles.delete(newPath);
     this.tabs.setDirty(newPath, false);
-    this.originalContent.set(newPath, content);
+    this.docs.originalContent.set(newPath, content);
     await this.updateFileSnapshot(newPath);
 
     document.getElementById('status-file')!.textContent = `Saved ${newPath.split(/[/\\]/).pop()}`;
@@ -4413,10 +4371,10 @@ class NexusApp {
       { label: 'Save As…', shortcut: 'Ctrl+Shift+S', action: () => void this.saveActiveFileAs() },
       {
         label: 'Save All',
-        disabled: this.dirtyFiles.size === 0,
+        disabled: this.docs.dirtyFiles.size === 0,
         action: () => {
           void (async () => {
-            for (const filePath of [...this.dirtyFiles]) {
+            for (const filePath of [...this.docs.dirtyFiles]) {
               await this.saveFile(filePath, false);
             }
           })();
@@ -4549,13 +4507,13 @@ class NexusApp {
     const path = this.tabs.getActivePath();
     if (!path) return;
     if (this.releaseNotes.isReleaseNotesPath(path) || path === WELCOME_TAB_PATH) return;
-    if (this.binaryMeta.has(path) && !this.forceTextOpen.has(path)) return;
+    if (this.docs.isBinaryView(path)) return;
     try {
       const content = await window.electronAPI.readFile(path);
       this.editor.updateFileContent(path, content);
-      this.dirtyFiles.delete(path);
+      this.docs.dirtyFiles.delete(path);
       this.tabs.setDirty(path, false);
-      this.originalContent.set(path, content);
+      this.docs.originalContent.set(path, content);
       await this.updateFileSnapshot(path);
       document.getElementById('status-file')!.textContent = `Reverted ${path.split(/[/\\]/).pop()}`;
     } catch (err) {
@@ -4598,7 +4556,7 @@ class NexusApp {
       if (showFeedback) await this.saveActiveFileAs(path);
       return;
     }
-    if (!this.dirtyFiles.has(path)) return;
+    if (!this.docs.dirtyFiles.has(path)) return;
     const content = this.editor.getContent(path);
     console.trace('[WRITE FILE - saveFile]', path);
     await window.electronAPI.writeFile(path, content);
@@ -4609,9 +4567,9 @@ class NexusApp {
     // Update original content baseline ONLY on manual saves (showFeedback=true)
     // so "Don't Save" after auto-save restores to the pre-edit state.
     if (showFeedback) {
-      this.originalContent.set(path, content);
+      this.docs.originalContent.set(path, content);
     }
-    this.dirtyFiles.delete(path);
+    this.docs.dirtyFiles.delete(path);
     this.tabs.setDirty(path, false);
     this.sessionManager.removeDraft(path);
     this.syncSessionState();
@@ -4635,13 +4593,10 @@ class NexusApp {
   }
 
   private onTabClose(path: string): void {
-    this.binaryMeta.delete(path);
-    this.forceTextOpen.delete(path);
-    this.fileSnapshots.delete(path);
-    this.dirtyFiles.delete(path);
+    this.docs.forget(path);
     this.dismissedUntitledHints.delete(path);
     if (this.isVirtualUntitledPath(path)) {
-      this.originalContent.delete(path);
+      this.docs.originalContent.delete(path);
       this.editor.disposeFile(path);
     }
     this.sessionManager.removeDraft(path);
@@ -4688,7 +4643,7 @@ class NexusApp {
     if (this.releaseNotes.isReleaseNotesPath(path)) return;
     // Don't reload files while the diff editor is actively reviewing AI changes
     if (this.diffEditorActive) return;
-    const previous = this.fileSnapshots.get(path);
+    const previous = this.docs.fileSnapshots.get(path);
     if (!previous) {
       await this.updateFileSnapshot(path);
       return;
@@ -4698,29 +4653,44 @@ class NexusApp {
     if (!stat || stat.isDirectory) return;
     if (stat.size === previous.size && stat.mtimeMs === previous.mtimeMs) return;
 
-    if (this.dirtyFiles.has(path)) {
+    if (this.docs.dirtyFiles.has(path)) {
       document.getElementById('status-file')!.textContent = `${path.split(/[/\\]/).pop()} changed on disk`;
-      this.fileSnapshots.set(path, { size: stat.size, mtimeMs: stat.mtimeMs });
+      await this.refreshBaselineFromDisk(path);
       return;
     }
 
     await this.reloadOpenFileFromDisk(path, stat);
   }
 
+  /**
+   * If another program changed the file, make its version the "Don't Save" baseline,
+   * so discarding our edits never overwrites that change.
+   */
+  private async refreshBaselineFromDisk(path: string): Promise<void> {
+    const previous = this.docs.fileSnapshots.get(path);
+    const stat = await this.safeStat(path);
+    if (!previous || !stat || stat.isDirectory) return;
+    if (stat.size === previous.size && stat.mtimeMs === previous.mtimeMs) return;
+    this.docs.originalContent.set(path, await window.electronAPI.readFile(path));
+    this.docs.setSnapshot(path, stat);
+  }
+
   private async reloadOpenFileFromDisk(path: string, stat?: FileStatResult): Promise<void> {
     try {
-      if (this.forceTextOpen.has(path)) {
+      if (this.docs.forceTextOpen.has(path)) {
         const content = await window.electronAPI.readFile(path);
         this.editor.updateFileContent(path, content);
+        this.docs.originalContent.set(path, content);
         this.tabs.setDirty(path, false);
       } else {
         const result = await window.electronAPI.readFileForEditor(path);
         if (result.isBinary) {
-          this.binaryMeta.set(path, result);
+          this.docs.binaryMeta.set(path, result);
           if (this.tabs.getActivePath() === path) this.showBinaryTab(path);
         } else {
-          this.binaryMeta.delete(path);
+          this.docs.binaryMeta.delete(path);
           this.editor.updateFileContent(path, result.content ?? '');
+          this.docs.originalContent.set(path, result.content ?? '');
           this.tabs.setDirty(path, false);
           if (this.tabs.getActivePath() === path) {
             this.editor.show();
@@ -4730,10 +4700,10 @@ class NexusApp {
         }
       }
 
-      this.dirtyFiles.delete(path);
+      this.docs.dirtyFiles.delete(path);
       const latest = stat ?? (await this.safeStat(path));
       if (latest && !latest.isDirectory) {
-        this.fileSnapshots.set(path, { size: latest.size, mtimeMs: latest.mtimeMs });
+        this.docs.setSnapshot(path, latest);
       }
       document.getElementById('status-file')!.textContent = `Updated ${path.split(/[/\\]/).pop()} from disk`;
       this.explorer.getTimeline().push(path, 'Updated');
@@ -4749,7 +4719,7 @@ class NexusApp {
     if (this.releaseNotes.isReleaseNotesPath(path) || this.isVirtualUntitledPath(path)) return;
     const stat = await this.safeStat(path);
     if (!stat || stat.isDirectory) return;
-    this.fileSnapshots.set(path, { size: stat.size, mtimeMs: stat.mtimeMs });
+    this.docs.setSnapshot(path, stat);
   }
 
   private async safeStat(path: string): Promise<FileStatResult | null> {
@@ -4805,7 +4775,7 @@ class NexusApp {
       } else {
         this.welcome.hide();
 
-        if (active && this.binaryMeta.has(active) && !this.forceTextOpen.has(active)) {
+        if (active && this.docs.isBinaryView(active)) {
           this.untitledHint.hide();
           this.showBinaryTab(active);
           this.mdPreview.hide();

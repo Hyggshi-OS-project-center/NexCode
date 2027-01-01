@@ -101,10 +101,10 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=4096
 
-      - name: Package for Windows (NSIS Installer & Portable for x64, arm64, ia32)
+      - name: Package for Windows (NSIS Installer & Portable for x64, arm64)
         shell: bash
         run: |
-          npx electron-builder --win nsis portable --x64 --arm64 --ia32 \
+          npx electron-builder --win nsis portable --x64 --arm64 \
             --config.npmRebuild=false \
             --config.nsis.artifactName="NexCode.IDE-\${version}-Setup-\${arch}.\${ext}" \
             --config.portable.artifactName="NexCode.IDE-\${version}-portable-\${arch}.\${ext}"

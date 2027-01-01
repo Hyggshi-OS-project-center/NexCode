@@ -32,12 +32,10 @@ win:
       arch:
         - x64
         - arm64
-        - ia32
     - target: nsis
       arch:
         - x64
         - arm64
-        - ia32
 
 portable:
   artifactName: "NexCode.IDE-${version}-portable-${arch}.${ext}"

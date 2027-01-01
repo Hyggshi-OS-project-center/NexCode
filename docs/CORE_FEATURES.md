@@ -35,7 +35,7 @@ An AI-powered code review feature using Google Gemini, allowing users to select 
 
 ### CF-07 · Multi-Architecture Build System
 GitHub Actions-based CI/CD pipeline producing release artifacts for:
-- Windows: x64, ARM64, ia32 (NSIS installer)
+- Windows: x64, ARM64 (NSIS installer)
 - Linux: AppImage, .deb, .rpm
 
 ### CF-08 · Stable / Insider Update Channels
